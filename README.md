@@ -227,6 +227,10 @@ Bancontact, Wero and Scalapay are shown only for the cart amounts and billing co
 
 The Scalapay installment widget can be shown on the product page, the cart page and at checkout once the merchant turns it on (it is off by default). You can check the [Scalapay widget documentation](https://github.com/payplug/SyliusPayPlugPlugin/wiki/Scalapay-Widget).
 
+## PPRO display eligibility
+
+Bancontact, Wero and Scalapay are shown only for the cart amounts and billing countries PayPlug and the merchant accept. You can check the [PPRO display eligibility documentation](doc/ppro_display_eligibility.md).
+
 ## Doc
 - [Development](https://github.com/payplug/SyliusPayPlugPlugin/wiki/Development)
 - [Release Process](RELEASE.md)

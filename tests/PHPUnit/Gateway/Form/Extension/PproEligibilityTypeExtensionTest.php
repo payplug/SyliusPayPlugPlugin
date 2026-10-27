@@ -18,6 +18,7 @@ use Sylius\Component\Addressing\Model\Country;
 use Sylius\Resource\Doctrine\Persistence\RepositoryInterface;
 use Symfony\Component\Form\FormInterface;
 use Symfony\Component\Form\Test\TypeTestCase;
+use Symfony\Component\Intl\Countries;
 use Symfony\Contracts\Translation\TranslatorInterface;
 
 final class PproEligibilityTypeExtensionTest extends TypeTestCase
