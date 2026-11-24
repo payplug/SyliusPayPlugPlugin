@@ -99,6 +99,7 @@ final class ScalapayWidgetTypeExtensionTest extends TypeTestCase
 
         foreach (ScalapayWidgetSettings::PAGES as $page) {
             self::assertFalse($view['scalapay_widget_' . $page]->vars['checked'], $page);
+            self::assertSame(ScalapayWidgetSettings::DEFAULT_AMOUNT_SELECTORS[$page], $view['scalapay_widget_' . $page . '_amount_selector']->vars['value']);
         }
         foreach (ScalapayWidgetSettings::DEFAULT_AMOUNT_SELECTORS as $page => $selector) {
             self::assertSame($selector, $view['scalapay_widget_' . $page . '_amount_selector']->vars['value']);
@@ -213,6 +214,7 @@ final class ScalapayWidgetTypeExtensionTest extends TypeTestCase
             'live' => '1',
             'ppro_countries' => ['FR', 'IT'],
             'scalapay_widget_product' => '1',
+            'scalapay_widget_product_amount_selector' => '#price',
             'scalapay_widget_cart' => '1',
             'scalapay_widget_cart_amount_selector' => '#total',
             'scalapay_widget_checkout' => '1',

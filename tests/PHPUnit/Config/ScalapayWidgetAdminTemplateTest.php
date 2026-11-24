@@ -24,6 +24,7 @@ final class ScalapayWidgetAdminTemplateTest extends TestCase
 
         foreach (ScalapayWidgetSettings::PAGES as $page) {
             self::assertStringContainsString('[row:scalapay_widget_' . $page . ']', $html);
+            self::assertStringContainsString('[row:scalapay_widget_' . $page . '_amount_selector]', $html);
         }
         self::assertStringContainsString('[row:scalapay_widget_cart_amount_selector]', $html);
         self::assertStringContainsString('[row:scalapay_widget_checkout_amount_selector]', $html);
