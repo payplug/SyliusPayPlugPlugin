@@ -61,7 +61,6 @@ final class PayPlugContext implements Context
 
         $paymentMethod->getGatewayConfig()->setConfig([
             'secretKey' => 'test',
-            'payum.http_client' => '@payplug_sylius_payplug_plugin.api_client.payplug',
         ]);
 
         $this->paymentMethodManager->flush();
@@ -83,7 +82,6 @@ final class PayPlugContext implements Context
 
         $paymentMethod->getGatewayConfig()->setConfig([
             'secretKey' => 'test',
-            'payum.http_client' => '@payplug_sylius_payplug_plugin.api_client.payplug',
             PayPlugGatewayFactory::HOSTED_FIELDS => true,
             PayPlugGatewayFactory::HF_IDENTIFIER => 'test-company-id',
         ]);
@@ -107,7 +105,6 @@ final class PayPlugContext implements Context
 
         $paymentMethod->getGatewayConfig()->setConfig([
             'secretKey' => 'test',
-            'payum.http_client' => '@payplug_sylius_payplug_plugin.api_client.payplug',
         ]);
 
         $this->paymentMethodManager->flush();
