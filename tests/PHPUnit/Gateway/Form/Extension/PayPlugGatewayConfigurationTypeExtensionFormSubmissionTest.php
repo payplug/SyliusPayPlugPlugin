@@ -216,6 +216,68 @@ final class PayPlugGatewayConfigurationTypeExtensionFormSubmissionTest extends T
     }
 
     /**
+     * Sylius 2.2.13+ rejects any gateway config value starting with `@` (SafeGatewayConfigValues),
+     * so the form must never put the legacy `payum.http_client` service reference into the config.
+     */
+    public function testSubmit_newConfig_doesNotAddPayumHttpClient(): void
+    {
+        $form = $this->createRootForm();
+        $configForm = $form->get('gatewayConfig')->get('config');
+        $configForm->setData([]);
+
+        $form->submit([
+            'gatewayConfig' => [
+                'config' => [
+                    PayPlugGatewayFactory::ONE_CLICK => false,
+                    PayPlugGatewayFactory::DEFERRED_CAPTURE => false,
+                    PayPlugGatewayFactory::DISPLAY_MODE_FIELD => PayPlugGatewayFactory::DISPLAY_MODE_INTEGRATED_PAYMENT,
+                    PayPlugGatewayFactory::HF_IDENTIFIER => '',
+                ],
+            ],
+        ]);
+
+        self::assertTrue($form->isValid());
+        self::assertArrayNotHasKey('payum.http_client', $configForm->getData());
+    }
+
+    /**
+     * A payment method saved by an older version still carries the legacy `payum.http_client`
+     * service reference in its stored config: it must be dropped, otherwise Sylius's
+     * SafeGatewayConfigValues constraint makes the payment method impossible to save again.
+     */
+    public function testSubmit_storedConfigWithLegacyPayumHttpClient_removesIt(): void
+    {
+        $form = $this->createRootForm();
+        $configForm = $form->get('gatewayConfig')->get('config');
+        $configForm->setData([
+            PayPlugGatewayFactory::ONE_CLICK => true,
+            PayPlugGatewayFactory::DEFERRED_CAPTURE => false,
+            PayPlugGatewayFactory::INTEGRATED_PAYMENT => true,
+            PayPlugGatewayFactory::HOSTED_FIELDS => false,
+            'payum.http_client' => '@payplug_sylius_payplug_plugin.api_client.payplug',
+        ]);
+
+        self::assertArrayNotHasKey('payum.http_client', $configForm->getData());
+
+        $form->submit([
+            'gatewayConfig' => [
+                'config' => [
+                    PayPlugGatewayFactory::ONE_CLICK => true,
+                    PayPlugGatewayFactory::DEFERRED_CAPTURE => false,
+                    PayPlugGatewayFactory::DISPLAY_MODE_FIELD => PayPlugGatewayFactory::DISPLAY_MODE_INTEGRATED_PAYMENT,
+                    PayPlugGatewayFactory::HF_IDENTIFIER => '',
+                ],
+            ],
+        ]);
+
+        self::assertTrue($form->isValid());
+        $data = $configForm->getData();
+        self::assertArrayNotHasKey('payum.http_client', $data);
+        self::assertTrue($data[PayPlugGatewayFactory::ONE_CLICK]);
+        self::assertTrue($data[PayPlugGatewayFactory::INTEGRATED_PAYMENT]);
+    }
+
+    /**
      * Builds a minimal but realistic 3-level tree: root (the PaymentMethod form, exposing
      * "channels") -> gatewayConfig -> config (PayPlugGatewayConfigurationType, the type under
      * test).

@@ -19,6 +19,8 @@ use Symfony\Contracts\Translation\TranslatorInterface;
 
 final class PayPlugGatewayConfigurationTypeExtension extends AbstractTypeExtension
 {
+    private const LEGACY_HTTP_CLIENT_KEY = 'payum.http_client';
+
     public function __construct(private TranslatorInterface $translator)
     {
     }
@@ -61,13 +63,19 @@ final class PayPlugGatewayConfigurationTypeExtension extends AbstractTypeExtensi
                 'required' => false,
                 'validation_groups' => AbstractGatewayConfigurationType::VALIDATION_GROUPS,
             ])
+            // Older versions stored `payum.http_client => '@payplug_sylius_payplug_plugin.api_client.payplug'`
+            // in every PayPlug gateway config, for Payum to resolve into a service. No Payum gateway
+            // is registered anymore, so nothing reads it, and since Sylius 2.2.13 the
+            // SafeGatewayConfigValues constraint rejects any config value starting with `@`: keeping
+            // the key would make the payment method impossible to save. Drop it from the form data
+            // so that configs stored by older versions are cleaned up on their next save.
             ->addEventListener(FormEvents::PRE_SET_DATA, function (FormEvent $event): void {
                 $data = $event->getData();
-                // phpstan check
-                if (!is_array($data)) {
+                if (!is_array($data) || !array_key_exists(self::LEGACY_HTTP_CLIENT_KEY, $data)) {
                     return;
                 }
-                $data['payum.http_client'] = '@payplug_sylius_payplug_plugin.api_client.payplug';
+
+                unset($data[self::LEGACY_HTTP_CLIENT_KEY]);
                 $event->setData($data);
             })
             // DISPLAY_MODE_FIELD's pre-selection must happen on POST_SET_DATA, not PRE_SET_DATA:
