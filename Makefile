@@ -19,6 +19,10 @@ PLUGIN_NAME=payplug/sylius-payplug-plugin
 IMAGE_DEV := sylius-payplug-plugin-dev
 DOCKER_RUN := docker run --rm -v $(CURDIR):/app -w /app -u "$$(id -u):$$(id -g)" -e COMPOSER_HOME=/tmp/composer $(IMAGE_DEV)
 
+PGSQL_CONTAINER := sylius-payplug-plugin-pgsql
+PGSQL_READY_ATTEMPTS := 60
+PGSQL_DATABASE_URL := postgresql://postgres:app@127.0.0.1:5433/test_application_test?serverVersion=16&charset=utf8
+
 ###
 ### DEVELOPMENT
 ### ¯¯¯¯¯¯¯¯¯¯¯
@@ -33,6 +37,36 @@ reset: ## Remove dependencies
 phpunit: ## Run PHPUnit tests
 	./vendor/bin/phpunit
 .PHONY: phpunit
+
+database-test-mysql: ## Create and migrate the test database of [DATABASE_URL] (MySQL/MariaDB, default from the test application .env), then run the database tests on it
+	export APP_ENV=test; \
+	php -d memory_limit=-1 ${CONSOLE} doctrine:database:create --if-not-exists -n \
+		&& php -d memory_limit=-1 ${CONSOLE} doctrine:migration:migrate -n \
+		&& ${COMPOSER} phpunit:database
+.PHONY: database-test-mysql
+
+# The PostgreSQL schema is built from the Doctrine mapping: the plugin migrations are MySQL-only, and
+# `doctrine:schema:create` fails on PostgreSQL by trying to create the existing `public` schema.
+database-test-pgsql: ## Run the database tests on a throwaway PostgreSQL 16 container (port 5433)
+	@# A container left by an interrupted run would make `docker run` fail on the name.
+	@docker rm -f $(PGSQL_CONTAINER) >/dev/null 2>&1 || true
+	docker run -d --rm --name $(PGSQL_CONTAINER) -e POSTGRES_PASSWORD=app -p 5433:5432 postgres:16 >/dev/null
+	trap 'docker rm -f $(PGSQL_CONTAINER) >/dev/null' EXIT; \
+	attempt=0; \
+	until docker exec $(PGSQL_CONTAINER) pg_isready -h 127.0.0.1 -U postgres >/dev/null 2>&1; do \
+		attempt=$$((attempt + 1)); \
+		if [ $$attempt -ge $(PGSQL_READY_ATTEMPTS) ]; then \
+			echo "PostgreSQL was not ready after $(PGSQL_READY_ATTEMPTS) attempts." >&2; \
+			docker logs $(PGSQL_CONTAINER); \
+			exit 1; \
+		fi; \
+		sleep 1; \
+	done; \
+	export APP_ENV=test DATABASE_URL='$(PGSQL_DATABASE_URL)'; \
+	php -d memory_limit=-1 ${CONSOLE} doctrine:database:create -n \
+		&& php -d memory_limit=-1 ${CONSOLE} doctrine:schema:update --force -n \
+		&& ${COMPOSER} phpunit:database
+.PHONY: database-test-pgsql
 
 show-versions: ## Print the installed Sylius / Symfony / PHP versions
 	@php -r 'echo "PHP ", PHP_VERSION, PHP_EOL;'
@@ -53,7 +87,15 @@ coverage: build-dev ## Run PHPUnit tests with a Clover coverage report (build/lo
 sylius: install-sylius
 .PHONY: sylius
 
-install-sylius:
+install-sylius: install-sylius-dependencies
+	@# Sylius 2.1's admin and shop bundles require webpack ^5.72, and webpack 5.109+ breaks the @symfony/stimulus-bridge
+	@# loader (Cannot find module 'webpack/lib/dependencies/LoaderDependency'). Sylius 2.2 caps it at >=5.72 <5.109 in
+	@# the same files; the same cap is set here for 2.1 as a yarn resolution. It goes into package.json.dist because the
+	@# test-application's preinstall script rebuilds package.json from it.
+	$(if $(SYLIUS_2_1),$(TEST_APPLICATION_WEBPACK_CAP))
+	${COMPOSER} test-application:install
+
+install-sylius-dependencies: ## Install the Composer dependencies only, for [SYLIUS_VERSION] and [SYMFONY_VERSION]
 	@echo "Installing Sylius ${SYLIUS_VERSION} using TestApplication"
 	${COMPOSER} config extra.symfony.require "~${SYMFONY_VERSION}.0"
 	@# Both packages are pinned to the minor of SYLIUS_VERSION (latest patch). sylius/sylius is pinned explicitly so the
@@ -76,12 +118,7 @@ install-sylius:
 		${COMPOSER} require --dev ${SYLIUS_PACKAGES} -n --no-update && ${COMPOSER} update -n; \
 	fi; status=$$?; $(if $(SYLIUS_2_1),${COMPOSER} config --unset audit;) exit $$status
 	@$(MAKE) --no-print-directory show-versions
-	@# Sylius 2.1's admin and shop bundles require webpack ^5.72, and webpack 5.109+ breaks the @symfony/stimulus-bridge
-	@# loader (Cannot find module 'webpack/lib/dependencies/LoaderDependency'). Sylius 2.2 caps it at >=5.72 <5.109 in
-	@# the same files; the same cap is set here for 2.1 as a yarn resolution. It goes into package.json.dist because the
-	@# test-application's preinstall script rebuilds package.json from it.
-	$(if $(SYLIUS_2_1),$(TEST_APPLICATION_WEBPACK_CAP))
-	${COMPOSER} test-application:install
+.PHONY: install-sylius-dependencies
 
 behat-configure: ## Configure Behat
 	(cd ${TEST_DIRECTORY} && cp behat.yml.dist behat.yml)
