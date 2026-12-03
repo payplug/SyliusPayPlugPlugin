@@ -166,6 +166,111 @@ jobs:
                     path: build/logs/clover.xml
                     retention-days: 1
 
+    # -----------------------------------------------------------------------
+    # DATABASE — runs the `database` PHPUnit group, excluded from the runs
+    #    above, against a real MariaDB, MySQL and PostgreSQL. MariaDB and
+    #    MySQL get their schema from the migrations; PostgreSQL from the
+    #    Doctrine mapping, since the plugin migrations are MySQL-only and
+    #    `doctrine:schema:create` tries to create the existing `public`
+    #    schema. The tests need neither fixtures nor built assets, so only
+    #    the Composer dependencies are installed.
+    #    Target: Sylius 2.1 / Symfony 7.4 / PHP 8.2.
+    # -----------------------------------------------------------------------
+    database:
+        name: 'Database (${{ matrix.database.name }})'
+        if: github.base_ref == 'develop'
+        runs-on: ubuntu-latest
+        permissions:
+            contents: read
+        strategy:
+            fail-fast: false
+            matrix:
+                database:
+                    -
+                        name: 'MariaDB 10.4'
+                        image: 'mariadb:10.4.11'
+                        port: '3306'
+                        container-env: 'MYSQL_ALLOW_EMPTY_PASSWORD=1'
+                        ready-command: 'mysql -h 127.0.0.1 -u root -e "SELECT 1"'
+                        url: 'mysql://root@127.0.0.1:3306/test_application_test?serverVersion=mariadb-10.4.11'
+                        schema-command: 'doctrine:migration:migrate'
+                    -
+                        name: 'MySQL 8.0'
+                        image: 'mysql:8.0'
+                        port: '3306'
+                        container-env: 'MYSQL_ALLOW_EMPTY_PASSWORD=1'
+                        ready-command: 'mysql -h 127.0.0.1 -u root -e "SELECT 1"'
+                        url: 'mysql://root@127.0.0.1:3306/test_application_test?serverVersion=8.0'
+                        schema-command: 'doctrine:migration:migrate'
+                    -
+                        name: 'PostgreSQL 16'
+                        image: 'postgres:16'
+                        port: '5432'
+                        container-env: 'POSTGRES_PASSWORD=app'
+                        ready-command: 'pg_isready -h 127.0.0.1 -U postgres'
+                        url: 'postgresql://postgres:app@127.0.0.1:5432/test_application_test?serverVersion=16&charset=utf8'
+                        schema-command: 'doctrine:schema:update --force'
+        env:
+            APP_ENV: test
+            DATABASE_URL: '${{ matrix.database.url }}'
+        steps:
+            -
+                uses: actions/checkout@v4
+            -
+                name: 'Start ${{ matrix.database.name }}'
+                env:
+                    IMAGE: '${{ matrix.database.image }}'
+                    PORT: '${{ matrix.database.port }}'
+                    CONTAINER_ENV: '${{ matrix.database.container-env }}'
+                    READY_COMMAND: '${{ matrix.database.ready-command }}'
+                run: |
+                    docker run -d --name database -e "$CONTAINER_ENV" -p "$PORT:$PORT" "$IMAGE"
+                    for attempt in $(seq 1 60); do
+                        if docker exec database sh -c "$READY_COMMAND"; then
+                            exit 0
+                        fi
+                        sleep 2
+                    done
+                    docker logs database
+                    exit 1
+            -
+                name: 'Setup PHP 8.2'
+                uses: shivammathur/setup-php@v2
+                with:
+                    php-version: '8.2'
+                    ini-values: date.timezone=UTC
+                    extensions: intl, pdo_mysql, pdo_pgsql
+                    coverage: none
+            -
+                name: 'Composer - Get Cache Directory'
+                id: composer-cache
+                run: 'echo "dir=$(composer config cache-files-dir)" >> $GITHUB_OUTPUT'
+            -
+                name: 'Composer - Set cache'
+                uses: actions/cache@v4
+                with:
+                    path: '${{ steps.composer-cache.outputs.dir }}'
+                    key: 'php-8.2-sylius-2.1.0-symfony-7.4-database-composer-${{ hashFiles(''**/composer.json'') }}'
+                    restore-keys: 'php-8.2-sylius-2.1.0-symfony-7.4-database-composer-'
+            -
+                name: 'Composer - Github Auth'
+                env:
+                    GITHUB_TOKEN: '${{ github.token }}'
+                run: 'composer config -g github-oauth.github.com "$GITHUB_TOKEN"'
+            -
+                name: 'Install Sylius and the plugin dependencies'
+                run: 'make install-sylius-dependencies -e SYLIUS_VERSION=2.1.0 SYMFONY_VERSION=7.4'
+            -
+                name: 'Create the database schema'
+                env:
+                    SCHEMA_COMMAND: '${{ matrix.database.schema-command }}'
+                run: |
+                    php -d memory_limit=-1 vendor/bin/console doctrine:database:create -n
+                    php -d memory_limit=-1 vendor/bin/console $SCHEMA_COMMAND -n
+            -
+                name: 'Run the database tests'
+                run: 'composer phpunit:database'
+
     sonarcloud:
         if: always() && !failure() && !cancelled() && github.base_ref == 'develop'
         needs: [sylius-matrix, coverage]
