@@ -17,7 +17,10 @@ use Twig\TwigFunction;
 /**
  * Renders the storefront Scalapay templates with the widget functions stubbed. The CCD2 rules of
  * the widget are checked on the output: the v5 module script only, the tag alone with no text,
- * class or style around it, and attributes escaped.
+ * class or style around it, and attributes escaped. At checkout, the tag sits in a
+ * checkout-select-payment trigger container that only toggles its visibility (inline `display`,
+ * hidden until the Scalapay method is selected, a choice validated by the PO in PRE-3945), with no
+ * other text or styling.
  */
 final class ScalapayWidgetShopTemplatesTest extends TestCase
 {
@@ -200,6 +203,7 @@ final class ScalapayWidgetShopTemplatesTest extends TestCase
         $twig->addFunction(new TwigFunction('payplug_scalapay_product_widget', $this->widgetFor(...)));
         $twig->addFunction(new TwigFunction('payplug_scalapay_cart_widget', $this->widgetFor(...)));
         $twig->addFunction(new TwigFunction('payplug_scalapay_checkout_widget', $this->widgetFor(...)));
+        $twig->addFunction(new TwigFunction('stimulus_target', static fn (): string => 'data-target', ['is_safe' => ['html']]));
 
         $hookContext = [];
         if (\array_key_exists('variant', $context)) {
@@ -208,6 +212,7 @@ final class ScalapayWidgetShopTemplatesTest extends TestCase
         if (\array_key_exists('order', $context)) {
             $hookContext['order'] = $context['order'];
             $hookContext['method'] = ['gatewayConfig' => ['factoryName' => $context['factory'] ?? ScalapayGatewayFactory::FACTORY_NAME]];
+            $hookContext['form'] = ['vars' => ['id' => 'method_1']];
         }
 
         return $twig->render('@PayPlugSyliusPayPlugPlugin/' . $template, ['hookable_metadata' => ['context' => $hookContext]]);

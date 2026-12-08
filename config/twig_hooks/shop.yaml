@@ -44,7 +44,8 @@ sylius_twig_hooks:
                 priority: 0
 
         # After the Scalapay payment card (Sylius 'details', priority 0), outside its <label>: a click
-        # on the widget must not select the payment method.
+        # on the widget must not select the payment method. The template wraps it in a hidden
+        # checkout-select-payment trigger, so it only shows while Scalapay is selected.
         'sylius_shop.shared.form.select_payment.payment.choice.payplug_scalapay':
             scalapay_widget:
                 template: '@PayPlugSyliusPayPlugPlugin/shop/scalapay/checkout/widget.html.twig'
