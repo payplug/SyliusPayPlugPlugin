@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace Tests\PayPlug\SyliusPayPlugPlugin\PHPUnit\Validator;
 
 use Doctrine\ORM\EntityManagerInterface;
+use PayPlug\SyliusPayPlugPlugin\Gateway\AmericanExpressGatewayFactory;
+use PayPlug\SyliusPayPlugPlugin\Gateway\ApplePayGatewayFactory;
 use PayPlug\SyliusPayPlugPlugin\Gateway\BancontactGatewayFactory;
 use PayPlug\SyliusPayPlugPlugin\Gateway\OneyGatewayFactory;
 use PayPlug\SyliusPayPlugPlugin\Gateway\PayPlugGatewayFactory;
@@ -21,6 +23,7 @@ use Sylius\Component\Payment\Model\GatewayConfigInterface;
 use Symfony\Component\HttpFoundation\RequestStack;
 use Symfony\Component\HttpFoundation\Session\Flash\FlashBagInterface;
 use Symfony\Component\HttpFoundation\Session\Session;
+use Symfony\Component\Validator\ConstraintViolation;
 use Symfony\Component\Validator\ConstraintViolationList;
 use Symfony\Component\Validator\Validator\ValidatorInterface;
 
@@ -139,6 +142,59 @@ final class PaymentMethodValidatorTest extends TestCase
         $this->entityManager->expects(self::once())->method('flush');
 
         $this->paymentMethodValidator->process($paymentMethod);
+    }
+
+    /**
+     * The validator is mocked: whichever violation it reports, process() disables the method of every PayPlug factory.
+     *
+     * @dataProvider payplugFactories
+     */
+    public function testProcess_whenAnyViolationIsReported_disablesTheMethodForEveryFactory(
+        string $factoryName,
+    ): void
+    {
+        $paymentMethod = $this->buildPaymentMethod($factoryName, []);
+
+        $this->validator->method('validate')->willReturn(new ConstraintViolationList([
+            new ConstraintViolation('payplug_sylius_payplug_plugin.' . $factoryName . '.can_not_save_method_no_access', null, [], null, '', null),
+        ]));
+
+        $flashes = [];
+        $flashBag = $this->createMock(FlashBagInterface::class);
+        $flashBag->method('add')->willReturnCallback(static function (string $type, string $message) use (&$flashes): void {
+            $flashes[] = [$type, $message];
+        });
+        $session = $this->createMock(Session::class);
+        $session->method('getFlashBag')->willReturn($flashBag);
+        $this->requestStack->method('getSession')->willReturn($session);
+
+        $paymentMethod->expects(self::once())->method('disable');
+        $this->entityManager->expects(self::once())->method('flush');
+
+        $this->paymentMethodValidator->process($paymentMethod);
+
+        self::assertSame([
+            ['payplug_error', 'payplug_sylius_payplug_plugin.' . $factoryName . '.can_not_save_method_no_access'],
+            ['payplug_error', 'payplug_sylius_payplug_plugin.admin.payment_method_disabled'],
+        ], $flashes);
+    }
+
+    /**
+     * @return iterable<string, array{0: string}>
+     */
+    public static function payplugFactories(): iterable
+    {
+        foreach ([
+            PayPlugGatewayFactory::FACTORY_NAME,
+            OneyGatewayFactory::FACTORY_NAME,
+            BancontactGatewayFactory::FACTORY_NAME,
+            ApplePayGatewayFactory::FACTORY_NAME,
+            AmericanExpressGatewayFactory::FACTORY_NAME,
+            ScalapayGatewayFactory::FACTORY_NAME,
+            WeroGatewayFactory::FACTORY_NAME,
+        ] as $factoryName) {
+            yield $factoryName => [$factoryName];
+        }
     }
 
     // -------------------------------------------------------------------------

@@ -121,6 +121,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   on an overseas address (GP, MQ, RE, GF, YT, PM, BL, MF, NC, PF, WF), is no longer dropped from the
   billing and shipping details sent to PayPlug (Hosted Fields), and the overseas case is also fixed
   for the other payment methods; a local overseas number keeps its own territory
+- A PayPlug payment method created in the admin, or re-connected while it holds no credentials, is
+  now saved disabled until the PayPlug authentication succeeds, then enabled if it was ticked and
+  the account allows it, instead of an unusable method being enabled and shown at checkout. When
+  the authentication fails, the method stays disabled and an error message says the authentication
+  failed. If the merchant leaves the PayPlug page without finishing, no message is shown at that
+  moment; the update screen of a method that is not connected to PayPlug for its current mode (LIVE
+  or TEST) then warns that it cannot take payments, that it is saved disabled until the PayPlug
+  authentication succeeds, and how to finish the connection
 
 ### Breaking changes for anyone extending the plugin
 
