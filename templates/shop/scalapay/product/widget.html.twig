@@ -1,4 +1,10 @@
-{% set widget = payplug_scalapay_product_widget(hookable_metadata.context.variant|default(null)) %}
-{% if widget is not null %}
-    {% include '@PayPlugSyliusPayPlugPlugin/shop/scalapay/widget.html.twig' with {widget} only %}
+{% set product_widget = payplug_scalapay_product_widget(hookable_metadata.context.variant|default(null)) %}
+{% if product_widget is not null %}
+    <div {{ stimulus_controller('@payplug/sylius-payplug-plugin/scalapay-product-widget', {
+        unitAmount: product_widget.unitAmount,
+        minAmount: product_widget.minAmount,
+        maxAmount: product_widget.maxAmount,
+    }) }}>
+        {% include '@PayPlugSyliusPayPlugPlugin/shop/scalapay/widget.html.twig' with {widget: product_widget.widget, hidden: true} only %}
+    </div>
 {% endif %}

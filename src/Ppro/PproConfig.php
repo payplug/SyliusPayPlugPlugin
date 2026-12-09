@@ -101,15 +101,27 @@ final class PproConfig
      */
     public function isEligible(int $amount, ?string $billingCountry, bool $trustDisabledFlag = true): bool
     {
-        if (($trustDisabledFlag && !$this->enabled) || $this->hasEmptyAmountRange() || [] === $this->configuredCountries) {
-            return false;
-        }
-
-        if (!$this->isAmountInRange($amount)) {
+        if (null === $this->amountRange($trustDisabledFlag) || !$this->isAmountInRange($amount)) {
             return false;
         }
 
         return null === $billingCountry || $this->isCountryEligible($billingCountry);
+    }
+
+    /**
+     * The amounts the method is shown for before the billing country is known.
+     *
+     * @param bool $trustDisabledFlag false when the stored `enabled` flag is too old to hide the method
+     *
+     * @return array{min: int|null, max: int|null}|null null when it is shown for no amount
+     */
+    public function amountRange(bool $trustDisabledFlag = true): ?array
+    {
+        if (($trustDisabledFlag && !$this->enabled) || $this->hasEmptyAmountRange() || [] === $this->configuredCountries) {
+            return null;
+        }
+
+        return ['min' => $this->effectiveMin(), 'max' => $this->effectiveMax()];
     }
 
     /**

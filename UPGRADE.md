@@ -127,14 +127,32 @@ What to do on upgrade:
    has no merchant token until its limits are refreshed, and shows no widget until then.
 2. **Nothing changes on an existing shop until the merchant turns a page on** (widget off by default),
    in the **Scalapay widget** block of the Scalapay payment method page. **A custom theme that
-   displays the price elsewhere than the Sylius 2 default shop theme must set its own amount
-   selectors** there.
+   displays the cart or order total elsewhere than the Sylius 2 default shop theme must set its own
+   amount selectors** there. The product page needs none: it uses the unit price times the quantity
+   field (`cartItem_quantity`, or 1 if absent).
 3. **A QA setup must set `PAYPLUG_OAUTH_BASE_URL`** to the OAuth URL of the QA platform: the widget is
    rendered with `environment="integration"` whenever the plugin is connected to a PayPlug platform
    other than production. `PAYPLUG_OAUTH_BASE_URL` defaults to the production platform.
 4. **A shop layout that does not render the `sylius_shop.base.head` hook must load the widget
    script itself, and a Content Security Policy must allow the host it is served from** (see
    [Script loading](https://github.com/payplug/SyliusPayPlugPlugin/wiki/Scalapay-Widget#script-loading)).
+5. **A shop that lists the plugin's controllers in its own `assets/shop/controllers.json` must add
+   `scalapay-product-widget`**, otherwise the product page widget is never shown:
+
+   ```json
+   {
+       "controllers": {
+           "@payplug/sylius-payplug-plugin": {
+               "scalapay-product-widget": {
+                   "enabled": true,
+                   "fetch": "lazy"
+               }
+           }
+       }
+   }
+   ```
+
+   Then rebuild the shop assets.
 
 For anyone extending the plugin:
 
@@ -142,8 +160,8 @@ For anyone extending the plugin:
 | --- | --- |
 | `Ppro\PproConfig::__construct()` | new optional last argument `?string $merchantToken = null`; `toArray()` adds `merchant_token` when it is known |
 | `Auth\GatewayConnectionRevoker` | a logout also clears the stored merchant token |
-| `Scalapay\ScalapayWidgetResolver`, `Scalapay\ScalapayWidgetSettings`, `Scalapay\ScalapayWidgetEnvironment`, `Twig\ScalapayWidgetExtension` | Twig functions `payplug_scalapay_product_widget()`, `payplug_scalapay_cart_widget()`, `payplug_scalapay_checkout_widget()`, `payplug_scalapay_widget_script_required()` |
-| `Gateway\Form\Extension\ScalapayWidgetTypeExtension` | fields `scalapay_widget_<page>` and `scalapay_widget_<page>_amount_selector` on the Scalapay configuration type, admin hook `scalapay_widget` |
+| `Scalapay\ScalapayWidgetResolver`, `Scalapay\ScalapayWidgetSettings`, `Scalapay\ScalapayWidgetEnvironment`, `Twig\ScalapayWidgetExtension` | Twig functions `payplug_scalapay_product_widget()` (returns a `Scalapay\ScalapayProductWidget`), `payplug_scalapay_cart_widget()`, `payplug_scalapay_checkout_widget()`, `payplug_scalapay_widget_script_required()` |
+| `Gateway\Form\Extension\ScalapayWidgetTypeExtension` | fields `scalapay_widget_<page>` on the Scalapay configuration type, and `scalapay_widget_<page>_amount_selector` for the cart and checkout pages; admin hook `scalapay_widget` |
 | Shop Twig hooks | `sylius_shop.base.head` (`payplug_scalapay_widget_script`), `pay_with_scalapay` on the product summary and cart hooks, `scalapay_widget` on `sylius_shop.shared.form.select_payment.payment.choice.payplug_scalapay` |
 | `templates/shared/form/select_payment/payment/choice.html.twig` | renders, for each payment method, the hookables of `sylius_shop.shared.form.select_payment.payment.choice.<factory_name>` together with those of `choice`, ordered by priority (the Scalapay widget, priority -100, comes after the payment card, `details` at 0), and adds `parent_form` to the `form` and `method` context. This is what the Sylius template does from 2.0.8; on Sylius 2.0.0 to 2.0.7 it is an addition |
 | Hooks of your own on `sylius_shop.shared.form.select_payment.payment.choice.<factory_name>` | are now rendered by the plugin template, on every supported Sylius version |

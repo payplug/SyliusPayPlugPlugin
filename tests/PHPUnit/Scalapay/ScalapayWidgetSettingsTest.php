@@ -38,15 +38,28 @@ final class ScalapayWidgetSettingsTest extends TestCase
     public function testStoredSettingsAreRead(): void
     {
         $config = ['scalapay_widget' => [
-            'product' => ['enabled' => true, 'amount_selector' => '#my-price'],
-            'cart' => ['enabled' => false, 'amount_selector' => '#my-total'],
+            'product' => ['enabled' => true],
+            'cart' => ['enabled' => true, 'amount_selector' => '#my-total'],
+            'checkout' => ['enabled' => false, 'amount_selector' => '#my-order-total'],
         ]];
 
-        self::assertSame('#my-price', ScalapayWidgetSettings::amountSelector($config, 'product'));
-        self::assertFalse(ScalapayWidgetSettings::isEnabled($config, 'cart'));
-        self::assertNull(ScalapayWidgetSettings::amountSelector($config, 'cart'));
+        self::assertTrue(ScalapayWidgetSettings::isEnabled($config, 'product'));
+        self::assertSame('#my-total', ScalapayWidgetSettings::amountSelector($config, 'cart'));
         self::assertFalse(ScalapayWidgetSettings::isEnabled($config, 'checkout'));
         self::assertNull(ScalapayWidgetSettings::amountSelector($config, 'checkout'));
+    }
+
+    /**
+     * The product page amount is unit price x quantity, set by the browser: a selector stored for it
+     * is not read.
+     */
+    public function testTheProductPageHasNoAmountSelector(): void
+    {
+        $config = ['scalapay_widget' => ['product' => ['enabled' => true, 'amount_selector' => '#my-price']]];
+
+        self::assertArrayNotHasKey('product', ScalapayWidgetSettings::DEFAULT_AMOUNT_SELECTORS);
+        self::assertTrue(ScalapayWidgetSettings::isEnabled($config, 'product'));
+        self::assertNull(ScalapayWidgetSettings::amountSelector($config, 'product'));
     }
 
     /**
@@ -54,9 +67,9 @@ final class ScalapayWidgetSettingsTest extends TestCase
      */
     public function testAnUnusableStoredSelectorShowsNoWidget(mixed $selector): void
     {
-        $config = ['scalapay_widget' => ['product' => ['enabled' => true, 'amount_selector' => $selector]]];
+        $config = ['scalapay_widget' => ['checkout' => ['enabled' => true, 'amount_selector' => $selector]]];
 
-        self::assertNull(ScalapayWidgetSettings::amountSelector($config, 'product'));
+        self::assertNull(ScalapayWidgetSettings::amountSelector($config, 'checkout'));
     }
 
     /**
@@ -91,7 +104,7 @@ final class ScalapayWidgetSettingsTest extends TestCase
 
         self::assertTrue($filled['live']);
         self::assertSame(['enabled' => true, 'amount_selector' => '#my-total'], $filled['scalapay_widget']['cart']);
-        self::assertSame(['enabled' => false, 'amount_selector' => ScalapayWidgetSettings::DEFAULT_AMOUNT_SELECTORS['product']], $filled['scalapay_widget']['product']);
+        self::assertSame(['enabled' => false], $filled['scalapay_widget']['product']);
         self::assertSame(['enabled' => false, 'amount_selector' => ScalapayWidgetSettings::DEFAULT_AMOUNT_SELECTORS['checkout']], $filled['scalapay_widget']['checkout']);
     }
 
