@@ -47,6 +47,8 @@ final class ScalapayCheckoutWidgetPlacementTest extends TestCase
 
     private const PAYMENT_HOOK = 'sylius_shop.shared.form.select_payment.payment';
 
+    private const TRIGGER_TARGET = '@payplug/sylius-payplug-plugin/checkout-select-payment#trigger';
+
     /** @var list<mixed> */
     private array $widgetCalls = [];
 
@@ -56,18 +58,41 @@ final class ScalapayCheckoutWidgetPlacementTest extends TestCase
 
         self::assertSame(1, $xpath->query('//scalapay-widget')?->length);
         self::assertSame(0, $xpath->query('//label//scalapay-widget')?->length, 'The widget is inside a payment card label.');
-        self::assertSame(0, $xpath->query('//*[contains(@style, "display")]//scalapay-widget')?->length, 'The widget is inside the hidden payment details.');
 
-        $card = $xpath->query('//scalapay-widget/preceding-sibling::*[1]')?->item(0);
+        $container = $xpath->query('//scalapay-widget/parent::*')?->item(0);
+        self::assertInstanceOf(\DOMElement::class, $container);
+
+        $card = $xpath->query('preceding-sibling::*[1]', $container)?->item(0);
         self::assertInstanceOf(\DOMElement::class, $card);
         self::assertTrue($card->hasAttribute('data-test-payment-item'));
         self::assertSame(1, $xpath->query('.//input[@id="method_1"]', $card)?->length);
 
-        $next = $xpath->query('//scalapay-widget/following-sibling::*[1]')?->item(0);
+        $next = $xpath->query('following-sibling::*[1]', $container)?->item(0);
         self::assertInstanceOf(\DOMElement::class, $next);
         self::assertSame(1, $xpath->query('.//input[@id="method_2"]', $next)?->length);
 
         self::assertSame(['order-1'], $this->widgetCalls);
+    }
+
+    /**
+     * The checkout-select-payment controller shows the trigger targets of the checked payment input
+     * only. Hiding the checkout widget until Scalapay is selected is a deliberate exception to the
+     * CCD2 "not hidden by CSS" rule of PRE-3606, validated by the PO in PRE-3945: the widget itself
+     * is never altered, only its container's visibility is toggled. The product and cart widgets
+     * stay visible.
+     */
+    public function testTheWidgetIsHiddenUntilTheScalapayMethodIsSelected(): void
+    {
+        $xpath = $this->renderChoices(['offline', ScalapayGatewayFactory::FACTORY_NAME, BancontactGatewayFactory::FACTORY_NAME]);
+
+        $container = $xpath->query('//scalapay-widget/parent::*')?->item(0);
+        self::assertInstanceOf(\DOMElement::class, $container);
+        self::assertSame(self::TRIGGER_TARGET, $container->getAttribute('data-target'));
+        self::assertSame('method_1', $container->getAttribute('data-payment-input-id'));
+        self::assertSame('display: none', $container->getAttribute('style'));
+
+        $scalapayTriggers = $xpath->query(\sprintf('//*[@data-target="%s" and @data-payment-input-id="method_1"]', self::TRIGGER_TARGET));
+        self::assertSame(2, $scalapayTriggers?->length, 'The Scalapay details and widget are not both bound to the Scalapay input.');
     }
 
     public function testTheWidgetIsOnlyRenderedForTheScalapayMethod(): void
@@ -159,7 +184,11 @@ final class ScalapayCheckoutWidgetPlacementTest extends TestCase
                 'UTF-8',
             ),
         ));
-        $twig->addFunction(new TwigFunction('stimulus_target', static fn (): string => 'data-target', $html));
+        $twig->addFunction(new TwigFunction(
+            'stimulus_target',
+            static fn (string $controller, string $target): string => \sprintf('data-target="%s#%s"', $controller, $target),
+            $html,
+        ));
         $twig->addFunction(new TwigFunction('asset', static fn (string $path): string => $path));
         $twig->addFunction(new TwigFunction('payplug_scalapay_checkout_widget', function (mixed $order): ScalapayWidget {
             $this->widgetCalls[] = $order;
