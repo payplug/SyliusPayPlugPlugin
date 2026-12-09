@@ -8,6 +8,7 @@ use Doctrine\ORM\EntityManagerInterface;
 use Payplug\Core\HttpClient;
 use PayPlug\SyliusPayPlugPlugin\Action\Admin\Auth\UnifiedAuthenticationController;
 use PayPlug\SyliusPayPlugPlugin\Auth\IdTokenEmailExtractor;
+use PayPlug\SyliusPayPlugPlugin\EventListener\PostSavePaymentMethodEventListener;
 use PayPlug\SyliusPayPlugPlugin\Gateway\PayPlugGatewayFactory;
 use PayPlug\SyliusPayPlugPlugin\Gateway\WeroGatewayFactory;
 use PayPlug\SyliusPayPlugPlugin\Ppro\PproConfigurationRefresherInterface;
@@ -27,6 +28,7 @@ use Symfony\Component\HttpFoundation\RequestStack;
 use Symfony\Component\HttpFoundation\Session\Session;
 use Symfony\Component\HttpFoundation\Session\Storage\MockArraySessionStorage;
 use Symfony\Component\Routing\RouterInterface;
+use Symfony\Component\Validator\ConstraintViolation;
 use Symfony\Component\Validator\ConstraintViolationList;
 use Symfony\Component\Validator\Validator\ValidatorInterface;
 use Tests\PayPlug\SyliusPayPlugPlugin\PHPUnit\Support\FakePayplugHttpRequest;
@@ -49,6 +51,8 @@ final class UnifiedAuthenticationControllerTest extends TestCase
     private EntityManagerInterface&MockObject $entityManager;
 
     private PaymentMethodValidator $paymentMethodValidator;
+
+    private RequestStack $requestStack;
 
     private LoggerInterface&MockObject $logger;
 
@@ -73,11 +77,12 @@ final class UnifiedAuthenticationControllerTest extends TestCase
         $this->paymentMethodRepository = $this->createMock(RepositoryInterface::class);
         $this->entityManager = $this->createMock(EntityManagerInterface::class);
         $this->validator = $this->createMock(ValidatorInterface::class);
+        $this->requestStack = new RequestStack();
         // final class — cannot be mocked by PHPUnit, so a real instance wired with mocked
         // collaborators is built instead. Most scenarios here stop before process() is reached;
         // the happy-path ones do reach it, hence the stubbed validator returning no violations.
         $this->paymentMethodValidator = new PaymentMethodValidator(
-            $this->createMock(RequestStack::class),
+            $this->requestStack,
             $this->validator,
             $this->entityManager,
         );
@@ -183,6 +188,21 @@ final class UnifiedAuthenticationControllerTest extends TestCase
 
         self::assertInstanceOf(RedirectResponse::class, $response);
         self::assertSame('payplug_sylius_payplug_plugin.admin.oauth_setup_error', $request->getSession()->getFlashBag()->peek('error')[0] ?? null);
+    }
+
+    public function testSetupRedirection_onFailure_withEnableStash_flashesTheDisabledMessage(): void
+    {
+        $this->stubRouterGenerate([], throwForRoutes: ['payplug_sylius_admin_auth_oauth_callback']);
+
+        $request = $this->buildRequest(['client_id' => 'client_abc']);
+        $request->getSession()->set(PostSavePaymentMethodEventListener::SESSION_ENABLE_ON_SUCCESS, true);
+
+        $this->controller->setupRedirection($request);
+
+        $session = $request->getSession();
+        self::assertSame(['payplug_sylius_payplug_plugin.admin.oauth_setup_error'], $session->getFlashBag()->peek('error'));
+        self::assertSame(['payplug_sylius_payplug_plugin.admin.oauth_failed_method_disabled'], $session->getFlashBag()->peek('payplug_error'));
+        self::assertFalse($session->has(PostSavePaymentMethodEventListener::SESSION_ENABLE_ON_SUCCESS));
     }
 
     // -------------------------------------------------------------------------
@@ -310,6 +330,54 @@ final class UnifiedAuthenticationControllerTest extends TestCase
     }
 
     // -------------------------------------------------------------------------
+    // oauthCallback() — authentication failure keeps the method disabled
+    // -------------------------------------------------------------------------
+
+    public function testOauthCallback_whenTokenExchangeFails_flashesTheDisabledMessageAndNeverEnables(): void
+    {
+        $request = $this->runFailingTokenExchange(enableOnSuccess: true);
+
+        $session = $request->getSession();
+        self::assertSame(['payplug_sylius_payplug_plugin.admin.oauth_setup_error'], $session->getFlashBag()->peek('error'));
+        self::assertSame(['payplug_sylius_payplug_plugin.admin.oauth_failed_method_disabled'], $session->getFlashBag()->peek('payplug_error'));
+        self::assertFalse($session->has(PostSavePaymentMethodEventListener::SESSION_ENABLE_ON_SUCCESS));
+    }
+
+    public function testOauthCallback_whenTokenExchangeFailsWithoutEnableStash_doesNotAddTheDisabledMessage(): void
+    {
+        $request = $this->runFailingTokenExchange(enableOnSuccess: false);
+
+        $session = $request->getSession();
+        self::assertSame(['payplug_sylius_payplug_plugin.admin.oauth_setup_error'], $session->getFlashBag()->peek('error'));
+        self::assertSame([], $session->getFlashBag()->peek('payplug_error'));
+    }
+
+    private function runFailingTokenExchange(bool $enableOnSuccess): Request
+    {
+        $this->stubRouterGenerate(['payplug_sylius_admin_auth_oauth_callback' => 'https://shop.example.com/payplug/auth/oauth-callback']);
+        $this->oauthHttpClient->expects(self::once())->method('post')->willReturn(['status' => 500, 'body' => '{}']);
+        $this->paymentMethodRepository->expects(self::never())->method('find');
+        $this->entityManager->expects(self::never())->method('flush');
+        $this->logger->expects(self::once())->method('critical')
+            ->with('Error while perform Payplug OAuth callback', self::anything())
+        ;
+
+        $request = $this->buildRequest(['code' => 'auth_code', 'state' => 'matching-state']);
+        $session = $request->getSession();
+        $session->set('payplug_client_id', 'client_abc');
+        $session->set('payplug_oauth_state', 'matching-state');
+        $session->set('payplug_oauth_code_verifier', 'verifier_123');
+        $session->set('payplug_sylius_oauth_payment_method_id', 1);
+        if ($enableOnSuccess) {
+            $session->set(PostSavePaymentMethodEventListener::SESSION_ENABLE_ON_SUCCESS, true);
+        }
+
+        $this->controller->oauthCallback($request);
+
+        return $request;
+    }
+
+    // -------------------------------------------------------------------------
     // oauthCallback() — the connected account's email (PRE-3631)
     // -------------------------------------------------------------------------
 
@@ -339,6 +407,8 @@ final class UnifiedAuthenticationControllerTest extends TestCase
         array $tokenResponse,
         array $initialConfig = [],
         string $factoryName = PayPlugGatewayFactory::FACTORY_NAME,
+        bool $enableOnSuccess = false,
+        ?ConstraintViolationList $violations = null,
     ): array {
         $this->stubRouterGenerate([
             'payplug_sylius_admin_auth_oauth_callback' => 'https://shop.example.com/payplug/auth/oauth-callback',
@@ -369,6 +439,12 @@ final class UnifiedAuthenticationControllerTest extends TestCase
         $paymentMethod->method('getGatewayConfig')->willReturn($gatewayConfig);
         $paymentMethod->method('getName')->willReturn('Carte bancaire');
         $paymentMethod->method('getId')->willReturn(1);
+        $paymentMethod->method('enable')->willReturnCallback(function (): void {
+            $this->calls[] = 'enable';
+        });
+        $paymentMethod->method('disable')->willReturnCallback(function (): void {
+            $this->calls[] = 'disable';
+        });
 
         $this->paymentMethodRepository->method('find')->willReturn($paymentMethod);
         $this->entityManager->method('flush')->willReturnCallback(function (): void {
@@ -382,10 +458,10 @@ final class UnifiedAuthenticationControllerTest extends TestCase
                 return $this->refreshResult;
             },
         );
-        $this->validator->method('validate')->willReturnCallback(function (): ConstraintViolationList {
+        $this->validator->method('validate')->willReturnCallback(function () use ($violations): ConstraintViolationList {
             $this->calls[] = 'validate';
 
-            return new ConstraintViolationList();
+            return $violations ?? new ConstraintViolationList();
         });
 
         $request = $this->buildRequest(['code' => 'auth_code', 'state' => 'matching-state']);
@@ -395,6 +471,10 @@ final class UnifiedAuthenticationControllerTest extends TestCase
         $session->set('payplug_oauth_state', 'matching-state');
         $session->set('payplug_oauth_code_verifier', 'verifier_123');
         $session->set('payplug_sylius_oauth_payment_method_id', 1);
+        if ($enableOnSuccess) {
+            $session->set(PostSavePaymentMethodEventListener::SESSION_ENABLE_ON_SUCCESS, true);
+        }
+        $this->requestStack->push($request);
 
         $this->logger->expects(self::never())->method('critical');
 
@@ -523,5 +603,50 @@ final class UnifiedAuthenticationControllerTest extends TestCase
         );
 
         self::assertSame([], $this->callbackRequest?->getSession()->getFlashBag()->peek('warning'));
+    }
+
+    // -------------------------------------------------------------------------
+    // oauthCallback() — the merchant's "enabled" choice is applied once authenticated
+    // -------------------------------------------------------------------------
+
+    public function testOauthCallback_withEnableStash_enablesTheMethodBeforeValidation(): void
+    {
+        $this->runSuccessfulCallback(
+            ['access_token' => 'jwt', 'expires_in' => 3600, 'token_type' => 'Bearer'],
+            enableOnSuccess: true,
+        );
+
+        self::assertSame(['flush', 'refresh', 'enable', 'validate', 'flush'], $this->calls);
+        self::assertFalse($this->callbackRequest?->getSession()->has(PostSavePaymentMethodEventListener::SESSION_ENABLE_ON_SUCCESS));
+    }
+
+    public function testOauthCallback_withoutEnableStash_doesNotEnableTheMethod(): void
+    {
+        $this->runSuccessfulCallback(['access_token' => 'jwt', 'expires_in' => 3600, 'token_type' => 'Bearer']);
+
+        self::assertNotContains('enable', $this->calls);
+    }
+
+    public function testOauthCallback_whenValidationFindsAViolation_disablesTheMethodAgain(): void
+    {
+        $violations = new ConstraintViolationList([
+            new ConstraintViolation('payplug_sylius_payplug_plugin.form.account_not_valid_for_payment_method', null, [], null, '', null),
+        ]);
+
+        $this->runSuccessfulCallback(
+            ['access_token' => 'jwt', 'expires_in' => 3600, 'token_type' => 'Bearer'],
+            factoryName: WeroGatewayFactory::FACTORY_NAME,
+            enableOnSuccess: true,
+            violations: $violations,
+        );
+
+        self::assertSame(['flush', 'refresh', 'enable', 'validate', 'disable', 'flush'], $this->calls);
+        self::assertSame(
+            [
+                'payplug_sylius_payplug_plugin.form.account_not_valid_for_payment_method',
+                'payplug_sylius_payplug_plugin.admin.payment_method_disabled',
+            ],
+            $this->callbackRequest?->getSession()->getFlashBag()->peek('payplug_error'),
+        );
     }
 }

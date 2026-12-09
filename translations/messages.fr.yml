@@ -194,6 +194,8 @@ payplug_sylius_payplug_plugin:
         connected_account: Compte PayPlug connecté
         connected_account_unknown: Reconnectez-vous pour afficher le compte connecté
         not_connected: Aucun compte PayPlug connecté pour le moment
+        not_connected_method_disabled: >-
+            Ce moyen de paiement n'est pas connecté à PayPlug pour son mode actuel (LIVE ou TEST) et ne peut pas encaisser de paiements. Il est enregistré désactivé tant que l'authentification PayPlug n'a pas abouti. Pour le connecter, cochez « Forcer la reconnexion OAuth », cliquez sur « Mise à jour » et connectez-vous à PayPlug, puis activez-le.
         logout: Déconnecter ce compte
         logout_help: Supprime les identifiants PayPlug enregistrés pour ce moyen de paiement et le désactive. Les autres moyens de paiement conservent leur propre connexion.
     form:
