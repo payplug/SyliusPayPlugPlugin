@@ -34,7 +34,9 @@ jobs:
         with:
             php-versions: '["8.2"]'
             sylius-versions: '["${{ needs.versions.outputs.sylius-2-1 }}","${{ needs.versions.outputs.sylius-2-2 }}"]'
-            symfony-versions: '["6.4","7.4"]'
+            # Symfony 6.4 is left out: Composer refuses api-platform 4.3, the last release for 6.4, over
+            # its security advisories, and every api-platform 4.4 release needs Symfony ^7.4.
+            symfony-versions: '["7.4"]'
 
     php-8-4:
         needs: [versions]

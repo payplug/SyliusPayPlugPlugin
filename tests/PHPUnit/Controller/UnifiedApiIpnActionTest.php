@@ -145,6 +145,35 @@ final class UnifiedApiIpnActionTest extends TestCase
         self::assertSame(200, $response->getStatusCode());
     }
 
+    public function testInvoke_whenPaymentNeverBecomesVisible_logsTheUnresolvedIdOnce(): void
+    {
+        $this->paymentRepository->method('findOneByPayPlugPaymentId')->willReturn(null);
+
+        $this->logger->expects(self::once())->method('warning')
+            ->with(self::stringContains('payplug:payment-references:rebuild'), ['payplug_id' => 'op_1']);
+
+        $request = Request::create('/payplug/v2/ipn', 'POST', content: \json_encode(['id' => 'op_1', 'token' => 'tok_secret']));
+
+        $this->action->__invoke($request);
+    }
+
+    public function testInvoke_whenPaymentNeverBecomesVisible_logsTheIdTruncatedTo64Characters(): void
+    {
+        $this->paymentRepository->method('findOneByPayPlugPaymentId')->willReturn(null);
+
+        $this->logger->expects(self::once())->method('warning')
+            ->with(self::anything(), ['payplug_id' => 'op_' . \str_repeat('x', 61)]);
+
+        $this->action->__invoke(Request::create('/payplug/v2/ipn', 'POST', content: \json_encode(['id' => 'op_' . \str_repeat('x', 5000)])));
+    }
+
+    public function testInvoke_whenBodyHasNoId_logsNothing(): void
+    {
+        $this->logger->expects(self::never())->method('warning');
+
+        $this->action->__invoke(Request::create('/payplug/v2/ipn', 'POST', content: '{}'));
+    }
+
     public function testInvoke_whenPaymentNeverBecomesVisible_stopsRetryingAndReturnsUnauthorized(): void
     {
         $this->paymentRepository->expects(self::exactly(4))->method('findOneByPayPlugPaymentId')->with('pay_1')->willReturn(null);
