@@ -4,6 +4,13 @@
 {% if order is not null and method.gatewayConfig.factoryName == constant('PayPlug\\SyliusPayPlugPlugin\\Gateway\\ScalapayGatewayFactory::FACTORY_NAME') %}
     {% set widget = payplug_scalapay_checkout_widget(order, method) %}
     {% if widget is not null %}
-        {% include '@PayPlugSyliusPayPlugPlugin/shop/scalapay/widget.html.twig' with {widget} only %}
+        {# Hidden until Scalapay is selected, like the other methods' details: validated by the PO in PRE-3945 as compatible with the CCD2 rules of PRE-3606 (the widget itself is never altered). #}
+        <div
+            {{ stimulus_target('@payplug/sylius-payplug-plugin/checkout-select-payment', 'trigger') }}
+            data-payment-input-id="{{ hookable_metadata.context.form.vars.id }}"
+            style="display: none"
+        >
+            {% include '@PayPlugSyliusPayPlugPlugin/shop/scalapay/widget.html.twig' with {widget} only %}
+        </div>
     {% endif %}
 {% endif %}

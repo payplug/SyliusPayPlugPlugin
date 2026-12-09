@@ -43,10 +43,10 @@ export default class extends Controller {
     this.triggerTargets.forEach(target => $(target).hide());
 
     if (checkedInput) {
-      const currentTarget = this.triggerTargets.find(target => target.dataset.paymentInputId === checkedInput.id);
-      if (currentTarget) {
-        $(currentTarget).show();
-        this.updateNextStepButtonVisibility(currentTarget);
+      const currentTargets = this.triggerTargetsOf(checkedInput.id);
+      if (currentTargets.length > 0) {
+        $(currentTargets).show();
+        this.updateNextStepButtonVisibility(currentTargets[0]);
       } else {
         this.toggleNextStepButton(true);
       }
@@ -58,10 +58,10 @@ export default class extends Controller {
       // Hide all choices
       this.triggerTargets.forEach(target => $(target).slideUp());
 
-      const currentTarget = this.triggerTargets.find(target => target.dataset.paymentInputId === clickedPaymentMethodId);
-      if (currentTarget) {
-        $(currentTarget).slideDown(() => {
-          this.updateNextStepButtonVisibility(currentTarget);
+      const currentTargets = this.triggerTargetsOf(clickedPaymentMethodId);
+      if (currentTargets.length > 0) {
+        $(currentTargets).slideDown().promise().done(() => {
+          this.updateNextStepButtonVisibility(currentTargets[0]);
         });
       } else {
         this.toggleNextStepButton(true);
@@ -69,24 +69,30 @@ export default class extends Controller {
     });
   }
 
-  updateNextStepButtonVisibility(container) {
-    let targetContainer = container;
+  triggerTargetsOf(paymentInputId) {
+    return this.triggerTargets.filter(target => target.dataset.paymentInputId === paymentInputId);
+  }
 
-    if (!targetContainer || !targetContainer.dataset.paymentInputId) {
+  updateNextStepButtonVisibility(container) {
+    let paymentInputId = container?.dataset?.paymentInputId;
+
+    if (!paymentInputId) {
       // Fallback to currently checked input
       const checkedInput = this.element.querySelector('input[id*="checkout_select_payment_payments"]:checked');
-      if (checkedInput) {
-        targetContainer = this.triggerTargets.find(target => target.dataset.paymentInputId === checkedInput.id);
-      }
+      paymentInputId = checkedInput?.id;
     }
 
-    if (!targetContainer) {
+    const targetContainers = paymentInputId ? this.triggerTargetsOf(paymentInputId) : [];
+
+    if (targetContainers.length === 0) {
       this.toggleNextStepButton(true);
       return;
     }
 
-    const handlesSubmit = targetContainer.dataset.paymentInlineSubmit === 'true' ||
-                         targetContainer.querySelector('[data-payment-inline-submit="true"]') !== null;
+    const handlesSubmit = targetContainers.some(targetContainer =>
+      targetContainer.dataset.paymentInlineSubmit === 'true' ||
+      targetContainer.querySelector('[data-payment-inline-submit="true"]') !== null
+    );
 
     this.toggleNextStepButton(!handlesSubmit);
   }
