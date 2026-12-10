@@ -91,6 +91,31 @@ final class IpnActionTest extends TestCase
         self::assertSame(200, $response->getStatusCode());
     }
 
+    /**
+     * The body is unauthenticated: an id that is not a string must be refused, not end in a TypeError.
+     *
+     * @dataProvider nonStringIds
+     */
+    public function testInvoke_whenTheIdIsNotAString_returnsUnauthorizedWithoutLookingItUp(mixed $id): void
+    {
+        $this->paymentRepository->expects(self::never())->method('findOneByPayPlugPaymentId');
+
+        $response = $this->action->__invoke(Request::create('/payplug/ipn', 'POST', content: \json_encode(['id' => $id])));
+
+        self::assertSame(401, $response->getStatusCode());
+    }
+
+    /**
+     * @return iterable<string, array{mixed}>
+     */
+    public static function nonStringIds(): iterable
+    {
+        yield 'null' => [null];
+        yield 'integer' => [123];
+        yield 'array' => [[]];
+        yield 'boolean' => [true];
+    }
+
     public function testInvoke_whenPaymentIsNotFound_returnsUnauthorized(): void
     {
         $this->paymentRepository->method('findOneByPayPlugPaymentId')->willReturn(null);
@@ -100,5 +125,28 @@ final class IpnActionTest extends TestCase
         $response = $this->action->__invoke($request);
 
         self::assertSame(401, $response->getStatusCode());
+    }
+
+    public function testInvoke_whenPaymentIsNotFound_logsTheUnresolvedIdOnly(): void
+    {
+        $this->paymentRepository->method('findOneByPayPlugPaymentId')->willReturn(null);
+
+        $this->logger->expects(self::once())->method('warning')
+            ->with(self::stringContains('payplug:payment-references:rebuild'), ['payplug_id' => 'pay_1']);
+        $this->apiClientFactory->expects(self::never())->method('createForPaymentMethod');
+
+        $request = Request::create('/payplug/ipn', 'POST', content: \json_encode(['id' => 'pay_1', 'metadata' => ['customer_id' => 5]]));
+
+        $this->action->__invoke($request);
+    }
+
+    public function testInvoke_whenPaymentIsNotFound_logsTheIdTruncatedTo64Characters(): void
+    {
+        $this->paymentRepository->method('findOneByPayPlugPaymentId')->willReturn(null);
+
+        $this->logger->expects(self::once())->method('warning')
+            ->with(self::anything(), ['payplug_id' => 'pay_' . \str_repeat('x', 60)]);
+
+        $this->action->__invoke(Request::create('/payplug/ipn', 'POST', content: \json_encode(['id' => 'pay_' . \str_repeat('x', 5000)])));
     }
 }

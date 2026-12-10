@@ -30,6 +30,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   admin form
 - `payplug:ppro:refresh` console command, to store the PayPlug limits of every PPRO payment method
   once after the upgrade
+- `payplug:payment-references:rebuild` console command, to rebuild the PayPlug payment references
+  from the payment details if a notification for an older payment is not recognised after the upgrade
 - **Scalapay widget** (Scalapay widget v5, CCD2) on the product page, the cart page and under the
   Scalapay payment method at checkout (shown while it is selected), with the merchant token read
   from the PayPlug account; off by default, each page can be turned on and its amount CSS selector
@@ -172,6 +174,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   [UPGRADE.md](UPGRADE.md))
 - The Oney popin rate and the values placed into the PayPlug back-office error messages are escaped
   before being inserted into their text; the links and bold text of these messages are unchanged
+- Payment and refund notifications find their payment on PostgreSQL again: the payment is resolved
+  through an indexed table of the PayPlug ids recorded in its details (payment, operation, refund,
+  capture and cancellation ids), filled for existing payments by a migration, instead of a `LIKE` on
+  the JSON `details` column, which also removes a full scan of the payment table on MySQL and MariaDB
 
 ### Breaking changes for anyone extending the plugin
 
