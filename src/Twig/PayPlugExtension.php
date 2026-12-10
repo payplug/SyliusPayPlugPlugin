@@ -4,9 +4,10 @@ declare(strict_types=1);
 
 namespace PayPlug\SyliusPayPlugPlugin\Twig;
 
-use PayPlug\SyliusPayPlugPlugin\ApiClient\PayPlugApiClientFactoryInterface;
 use PayPlug\SyliusPayPlugPlugin\Checker\CanSaveCardCheckerInterface;
+use PayPlug\SyliusPayPlugPlugin\Exception\GatewayAccountUnavailableException;
 use PayPlug\SyliusPayPlugPlugin\Gateway\PayPlugGatewayFactory;
+use PayPlug\SyliusPayPlugPlugin\Resolver\GatewayAccountResolverInterface;
 use Sylius\Component\Core\Model\PaymentMethodInterface;
 use Twig\Extension\AbstractExtension;
 use Twig\TwigFunction;
@@ -15,8 +16,9 @@ final class PayPlugExtension extends AbstractExtension
 {
     public function __construct(
         private CanSaveCardCheckerInterface $canSaveCardChecker,
-        private PayPlugApiClientFactoryInterface $apiClientFactory,
+        private GatewayAccountResolverInterface $gatewayAccountResolver,
         private string $hostedFieldsSdkUrl,
+        private string $integratedPaymentSdkUrl,
     ) {
     }
 
@@ -27,6 +29,7 @@ final class PayPlugExtension extends AbstractExtension
             new TwigFunction('is_payplug_test_mode_enabled', $this->isTest(...)),
             new TwigFunction('payplug_hosted_fields_company_id', $this->hostedFieldsCompanyId(...)),
             new TwigFunction('payplug_hosted_fields_sdk_url', $this->hostedFieldsSdkUrl(...)),
+            new TwigFunction('payplug_integrated_payment_sdk_url', $this->integratedPaymentSdkUrl(...)),
             new TwigFunction('payplug_display_mode', $this->displayMode(...)),
         ];
     }
@@ -34,6 +37,11 @@ final class PayPlugExtension extends AbstractExtension
     public function hostedFieldsSdkUrl(): string
     {
         return $this->hostedFieldsSdkUrl;
+    }
+
+    public function integratedPaymentSdkUrl(): string
+    {
+        return $this->integratedPaymentSdkUrl;
     }
 
     /**
@@ -51,16 +59,19 @@ final class PayPlugExtension extends AbstractExtension
 
     public function isTest(PaymentMethodInterface $paymentMethod): bool
     {
-        $client = $this->apiClientFactory->createForPaymentMethod($paymentMethod);
-
-        return !(bool) $client->getAccount()['is_live'];
+        try {
+            return $this->gatewayAccountResolver->isTestMode($paymentMethod);
+        } catch (GatewayAccountUnavailableException) {
+            return true;
+        }
     }
 
     public function hostedFieldsCompanyId(PaymentMethodInterface $paymentMethod): string
     {
-        $client = $this->apiClientFactory->createForPaymentMethod($paymentMethod);
-        $companyId = $client->getAccount()['company_ref'] ?? '';
-
-        return \is_string($companyId) ? $companyId : '';
+        try {
+            return $this->gatewayAccountResolver->companyId($paymentMethod);
+        } catch (GatewayAccountUnavailableException) {
+            return '';
+        }
     }
 }

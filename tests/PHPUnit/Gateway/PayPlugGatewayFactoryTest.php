@@ -54,6 +54,47 @@ final class PayPlugGatewayFactoryTest extends TestCase
     }
 
     // -------------------------------------------------------------------------
+    // resolveExplicitDisplayMode()
+    // -------------------------------------------------------------------------
+
+    public function testResolveExplicitDisplayMode_returnsRedirectedWhenNoModeSelected(): void
+    {
+        self::assertSame('redirected', PayPlugGatewayFactory::DISPLAY_MODE_REDIRECTED);
+        self::assertSame(PayPlugGatewayFactory::DISPLAY_MODE_REDIRECTED, PayPlugGatewayFactory::resolveExplicitDisplayMode([]));
+        self::assertSame(PayPlugGatewayFactory::DISPLAY_MODE_REDIRECTED, PayPlugGatewayFactory::resolveExplicitDisplayMode([
+            PayPlugGatewayFactory::HOSTED_FIELDS => false,
+            PayPlugGatewayFactory::INTEGRATED_PAYMENT => false,
+        ]));
+    }
+
+    public function testResolveExplicitDisplayMode_returnsHostedFields(): void
+    {
+        self::assertSame(
+            PayPlugGatewayFactory::DISPLAY_MODE_HOSTED_FIELDS,
+            PayPlugGatewayFactory::resolveExplicitDisplayMode([PayPlugGatewayFactory::HOSTED_FIELDS => true]),
+        );
+    }
+
+    public function testResolveExplicitDisplayMode_returnsIntegratedPayment(): void
+    {
+        self::assertSame(
+            PayPlugGatewayFactory::DISPLAY_MODE_INTEGRATED_PAYMENT,
+            PayPlugGatewayFactory::resolveExplicitDisplayMode([PayPlugGatewayFactory::INTEGRATED_PAYMENT => true]),
+        );
+    }
+
+    public function testResolveExplicitDisplayMode_hostedFieldsWinsWhenBothTrue(): void
+    {
+        self::assertSame(
+            PayPlugGatewayFactory::DISPLAY_MODE_HOSTED_FIELDS,
+            PayPlugGatewayFactory::resolveExplicitDisplayMode([
+                PayPlugGatewayFactory::HOSTED_FIELDS => true,
+                PayPlugGatewayFactory::INTEGRATED_PAYMENT => true,
+            ]),
+        );
+    }
+
+    // -------------------------------------------------------------------------
     // resolveDisplayModeFlags()
     // -------------------------------------------------------------------------
 

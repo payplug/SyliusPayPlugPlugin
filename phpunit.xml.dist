@@ -12,6 +12,7 @@
 
     <php>
         <ini name="error_reporting" value="-1" />
+        <ini name="memory_limit" value="512M" />
         <server name="KERNEL_CLASS_PATH" value="Sylius\TestApplication\Kernel" />
         <server name="IS_DOCTRINE_ORM_SUPPORTED" value="true" />
 

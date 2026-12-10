@@ -42,6 +42,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   shopper switches with one click
 - Hosted Fields card form: each field shows a green border when valid, and a red border with a message
   under it when invalid
+- **Headless**: the Sylius Shop API endpoint
+  `GET /api/v2/shop/orders/{tokenValue}/payments/{paymentId}/configuration` returns the configuration
+  a headless front needs for PayPlug, Oney, Bancontact, Apple Pay, American Express and Wero payment
+  methods: `gatewayType`, `testMode`, `hostedFieldsMode` (`redirected`, `hosted_fields` or
+  `integrated_payment`), `companyId`, `sdkUrl`, `securedDomain` and the Oney `oneyLimits` (in cents,
+  for the payment currency); no credential is ever returned, and the endpoint answers 503 when the
+  PayPlug account cannot be read. The endpoint and its provider tag exist since Sylius 2.0, so the
+  `sylius/sylius ^2.1` requirement is unchanged
+- The Integrated Payment library URL is configurable through `PAYPLUG_INTEGRATED_PAYMENT_SDK_URL`
+  (defaults to the production library), and its secured frames domain through
+  `PAYPLUG_INTEGRATED_PAYMENT_DOMAIN` (unset by default: the library uses production)
 
 > [!IMPORTANT]
 > Merchants will need to contact support to switch to the new authentication method.
