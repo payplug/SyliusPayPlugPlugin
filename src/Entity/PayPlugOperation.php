@@ -11,10 +11,14 @@ use PayplugUnifiedCore\DataValues\OperationData;
 /**
  * @ORM\Entity()
  *
- * @ORM\Table("payplug_upc_operation")
+ * @ORM\Table(
+ *     name="payplug_upc_operation",
+ *     uniqueConstraints={@ORM\UniqueConstraint(name="UNIQ_payplug_upc_operation_operation_id", columns={"operation_id"})}
+ * )
  */
 #[ORM\Entity]
 #[ORM\Table(name: 'payplug_upc_operation')]
+#[ORM\UniqueConstraint(name: 'UNIQ_payplug_upc_operation_operation_id', columns: ['operation_id'])]
 #[ORM\Index(columns: ['order_id'], name: 'idx_payplug_upc_operation_order_id')]
 class PayPlugOperation
 {
@@ -43,9 +47,9 @@ class PayPlugOperation
     /**
      * @var string
      *
-     * @ORM\Column(name="operation_id", type="string", unique=true)
+     * @ORM\Column(name="operation_id", type="string")
      */
-    #[ORM\Column(name: 'operation_id', type: Types::STRING, unique: true)]
+    #[ORM\Column(name: 'operation_id', type: Types::STRING)]
     private $operationId;
 
     /**
