@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace PayPlug\SyliusPayPlugPlugin\Repository;
 
+use PayPlug\SyliusPayPlugPlugin\Entity\PayPlugPaymentReference;
 use PayPlug\SyliusPayPlugPlugin\Gateway\PayPlugGatewayFactory;
 use Sylius\Bundle\CoreBundle\Doctrine\ORM\PaymentRepository as BasePaymentRepository;
 use Sylius\Component\Core\Model\PaymentInterface;
@@ -27,16 +28,17 @@ final class PaymentRepository extends BasePaymentRepository implements PaymentRe
 
     public function findOneByPayPlugPaymentId(string $payplugPaymentId): ?PaymentInterface
     {
-        /** @var PaymentInterface|null $result */
-        $result = $this->createQueryBuilder('o')
-            ->where('o.details LIKE :payplugPaymentId')
-            ->setParameter('payplugPaymentId', '%' . $payplugPaymentId . '%')
-            ->getQuery()
-            ->setMaxResults(1)
-            ->getOneOrNullResult()
+        $reference = $this->getEntityManager()
+            ->getRepository(PayPlugPaymentReference::class)
+            ->findOneBy(['reference' => $payplugPaymentId])
         ;
 
-        return $result;
+        // PayPlug ids are case sensitive; MySQL's default collations match them case-insensitively.
+        if (null === $reference || $reference->getReference() !== $payplugPaymentId) {
+            return null;
+        }
+
+        return $reference->getPayment();
     }
 
     /**

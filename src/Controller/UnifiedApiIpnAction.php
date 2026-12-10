@@ -6,6 +6,7 @@ namespace PayPlug\SyliusPayPlugPlugin\Controller;
 
 use PayPlug\SyliusPayPlugPlugin\Gateway\PayPlugGatewayFactory;
 use PayPlug\SyliusPayPlugPlugin\Handler\HostedFieldsWebhookNotificationHandler;
+use PayPlug\SyliusPayPlugPlugin\PaymentReference\PaymentReferenceLookupMissLogger;
 use PayPlug\SyliusPayPlugPlugin\Repository\PaymentRepositoryInterface;
 use PayplugUnifiedCore\Exceptions\InvalidNotificationException;
 use Psr\Log\LoggerInterface;
@@ -116,6 +117,8 @@ class UnifiedApiIpnAction
                 usleep(self::PAYMENT_RESOLUTION_RETRY_DELAY_MICROSECONDS);
             }
         }
+
+        PaymentReferenceLookupMissLogger::log($this->logger, $id);
 
         return null;
     }

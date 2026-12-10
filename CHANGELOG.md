@@ -30,6 +30,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   admin form
 - `payplug:ppro:refresh` console command, to store the PayPlug limits of every PPRO payment method
   once after the upgrade
+- `payplug:payment-references:rebuild` console command, to rebuild the PayPlug payment references
+  from the payment details if a notification for an older payment is not recognised after the upgrade
 - **Scalapay widget** (Scalapay widget v5, CCD2) on the product page, the cart page and under the
   Scalapay payment method at checkout (shown while it is selected), with the merchant token read
   from the PayPlug account; off by default, each page can be turned on and its amount CSS selector

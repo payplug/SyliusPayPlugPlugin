@@ -26,8 +26,8 @@ use Sylius\Component\Payment\Model\PaymentMethodInterface;
 
 /**
  * Verifies and applies a Unified API (Hosted Fields) webhook notification against a Payment
- * already resolved by IpnAction, via PaymentRepositoryInterface::findOneByPayPlugPaymentId() —
- * which matches on the webhook's own payment id being present anywhere in Payment::details,
+ * already resolved by UnifiedApiIpnAction, via PaymentRepositoryInterface::findOneByPayPlugPaymentId() —
+ * which matches the webhook's own id against the PayPlug ids recorded in Payment::details,
  * including the "hosted_fields_payment_id" key CaptureHostedPaymentRequestHandler stores there.
  *
  * The static, per-account IPN receiver counterpart to NotifyHostedPaymentRequestHandler, which
