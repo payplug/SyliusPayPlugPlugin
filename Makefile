@@ -8,6 +8,20 @@ SYLIUS_VERSION=2.1.0
 SYMFONY_VERSION=6.4
 SYLIUS_MINOR := $(shell echo '$(SYLIUS_VERSION)' | cut -d. -f1,2)
 SYLIUS_2_1 := $(filter 2.1,$(SYLIUS_MINOR))
+SYMFONY_6_4 := $(filter 6.4,$(SYMFONY_VERSION))
+EMPTY :=
+SPACE := $(EMPTY) $(EMPTY)
+COMMA := ,
+API_PLATFORM_SF64_ADVISORIES := \
+    PKSA-zv16-w3h2-shzm \
+    PKSA-ynkn-ffpp-t7kj \
+    PKSA-8n97-592t-zqn7 \
+    PKSA-7vk1-5sxn-bn56 \
+    PKSA-dnc8-62hq-gp6t \
+    PKSA-5y1y-5nxq-5nds \
+    PKSA-jqcy-c6jv-nz7g
+AUDIT_IGNORE := $(strip $(if $(SYLIUS_2_1),sylius/sylius) $(if $(SYMFONY_6_4),$(API_PLATFORM_SF64_ADVISORIES)))
+AUDIT_IGNORE_JSON := [$(subst $(SPACE),$(COMMA),$(patsubst %,"%",$(AUDIT_IGNORE)))]
 # TODO: Remove alpha when stable
 SYLIUS_PACKAGES = sylius/test-application:"~$(SYLIUS_MINOR).0-alpha@alpha" sylius/sylius:"~$(SYLIUS_MINOR).0"
 TEST_APPLICATION_WEBPACK_CAP := node -e 'const fs = require("fs"); const file = "vendor/sylius/test-application/package.json.dist"; const pkg = JSON.parse(fs.readFileSync(file, "utf8")); pkg.resolutions = { ...pkg.resolutions, webpack: ">=5.72 <5.109" }; fs.writeFileSync(file, JSON.stringify(pkg, null, 4) + "\n");'
@@ -63,10 +77,18 @@ install-sylius:
 	@# checkout, `git checkout composer.json composer.lock` restores both files afterwards.
 	@# Every sylius/sylius 2.1.x release is affected by advisories left unpatched upstream (Sylius 2.1 is out of security
 	@# support, see the 2026-11-18 advisories on https://packagist.org/security-advisories/), and Composer 2.9+ refuses to
-	@# resolve them. The ignore applies to the 2.1 minor only, so new advisories on 2.2 still block the install. It is set
-	@# for the resolution below only and removed right after, so composer.json keeps no trace of it.
+	@# resolve them. The ignore applies to the 2.1 minor only, so new advisories on 2.2 still block the install.
+	@# API_PLATFORM_SF64_ADVISORIES are api-platform advisories whose fixed 4.4.x releases all require
+	@# symfony/http-kernel ^7.4 || ^8.0, so no api-platform version is left installable on Symfony 6.4 (4.x ranges
+	@# below; their 5.x ranges do not apply to Symfony 6.4):
+	@# api-platform/state PKSA-zv16-w3h2-shzm (>=4.1.0,<4.4.9); api-platform/symfony PKSA-ynkn-ffpp-t7kj (>=4.1.0,<4.4.9)
+	@# and PKSA-8n97-592t-zqn7 (<4.4.7); api-platform/serializer PKSA-7vk1-5sxn-bn56 and PKSA-dnc8-62hq-gp6t (<4.4.7),
+	@# PKSA-5y1y-5nxq-5nds (>=4.0.0,<=4.4.8) and PKSA-jqcy-c6jv-nz7g (>=4.0.0,<4.4.11).
+	@# They are ignored by ID for Symfony 6.4 only, so any other advisory still blocks the install.
+	@# To be removed with the Symfony 6.4 matrix entries (PRE-3967).
+	@# Both ignores are set for the resolution below only and removed right after, so composer.json keeps no trace of them.
 	@# audit.ignore is used because Composer 2.9 does not know policy.advisories.ignore.
-	$(if $(SYLIUS_2_1),${COMPOSER} config --json audit.ignore '["sylius/sylius"]')
+	$(if $(AUDIT_IGNORE),${COMPOSER} config --json audit.ignore '$(AUDIT_IGNORE_JSON)')
 	if platform=$$(${COMPOSER} check-platform-reqs --lock 2>&1); then \
 		${COMPOSER} install -n && ${COMPOSER} require --dev ${SYLIUS_PACKAGES} -n -W; \
 	else \
@@ -74,7 +96,7 @@ install-sylius:
 		message="composer.lock does not fit PHP $$(php -r 'echo PHP_VERSION;'): resolving dependencies without the lock"; \
 		if [ -n "$${GITHUB_ACTIONS:-}" ]; then echo "::warning::$$message"; else echo "$$message"; fi; \
 		${COMPOSER} require --dev ${SYLIUS_PACKAGES} -n --no-update && ${COMPOSER} update -n; \
-	fi; status=$$?; $(if $(SYLIUS_2_1),${COMPOSER} config --unset audit;) exit $$status
+	fi; status=$$?; $(if $(AUDIT_IGNORE),${COMPOSER} config --unset audit;) exit $$status
 	@$(MAKE) --no-print-directory show-versions
 	@# Sylius 2.1's admin and shop bundles require webpack ^5.72, and webpack 5.109+ breaks the @symfony/stimulus-bridge
 	@# loader (Cannot find module 'webpack/lib/dependencies/LoaderDependency'). Sylius 2.2 caps it at >=5.72 <5.109 in
