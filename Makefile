@@ -36,6 +36,9 @@ DOCKER_RUN := docker run --rm -v $(CURDIR):/app -w /app -u "$$(id -u):$$(id -g)"
 PGSQL_CONTAINER := sylius-payplug-plugin-pgsql
 PGSQL_READY_ATTEMPTS := 60
 PGSQL_DATABASE_URL := postgresql://postgres:app@127.0.0.1:5433/test_application_test?serverVersion=16&charset=utf8
+PGSQL_SCHEMA_COMMAND := doctrine:schema:update --force
+PGSQL_VALIDATE_SCHEMA :=
+PGSQL_TEST_COMMAND := phpunit:database
 
 ###
 ### DEVELOPMENT
@@ -59,7 +62,7 @@ database-test-mysql: ## Create and migrate the test database of [DATABASE_URL] (
 		&& ${COMPOSER} phpunit:database
 .PHONY: database-test-mysql
 
-# The PostgreSQL schema is built from the Doctrine mapping: the plugin migrations are MySQL-only, and
+# The PostgreSQL schema is built from the Doctrine mapping: the plugin migrations are MySQL-only (PRE-3892), and
 # `doctrine:schema:create` fails on PostgreSQL by trying to create the existing `public` schema.
 database-test-pgsql: ## Run the database tests on a throwaway PostgreSQL 16 container (port 5433)
 	@# A container left by an interrupted run would make `docker run` fail on the name.
@@ -78,9 +81,14 @@ database-test-pgsql: ## Run the database tests on a throwaway PostgreSQL 16 cont
 	done; \
 	export APP_ENV=test DATABASE_URL='$(PGSQL_DATABASE_URL)'; \
 	php -d memory_limit=-1 ${CONSOLE} doctrine:database:create -n \
-		&& php -d memory_limit=-1 ${CONSOLE} doctrine:schema:update --force -n \
-		&& ${COMPOSER} phpunit:database
+		&& php -d memory_limit=-1 ${CONSOLE} $(PGSQL_SCHEMA_COMMAND) -n \
+		&& $(if $(PGSQL_VALIDATE_SCHEMA),php -d memory_limit=-1 ${CONSOLE} doctrine:schema:validate -n && )${COMPOSER} $(PGSQL_TEST_COMMAND)
 .PHONY: database-test-pgsql
+
+database-test-pgsql-full: ## Run the migrations, the schema validation and the full test suite on a throwaway PostgreSQL 16 container (port 5433) [non-blocking in CI until PRE-3892]
+	@$(MAKE) --no-print-directory database-test-pgsql \
+		PGSQL_SCHEMA_COMMAND=doctrine:migration:migrate PGSQL_VALIDATE_SCHEMA=1 PGSQL_TEST_COMMAND=phpunit:all
+.PHONY: database-test-pgsql-full
 
 show-versions: ## Print the installed Sylius / Symfony / PHP versions
 	@php -r 'echo "PHP ", PHP_VERSION, PHP_EOL;'
