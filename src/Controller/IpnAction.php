@@ -15,6 +15,7 @@ use PayPlug\SyliusPayPlugPlugin\Gateway\OneyGatewayFactory;
 use PayPlug\SyliusPayPlugPlugin\Gateway\PayPlugGatewayFactory;
 use PayPlug\SyliusPayPlugPlugin\Handler\PaymentNotificationHandler;
 use PayPlug\SyliusPayPlugPlugin\Handler\RefundNotificationHandler;
+use PayPlug\SyliusPayPlugPlugin\PaymentReference\PaymentReferenceLookupMissLogger;
 use PayPlug\SyliusPayPlugPlugin\Repository\PaymentRepositoryInterface;
 use Payum\Core\Bridge\Spl\ArrayObject;
 use Psr\Log\LoggerInterface;
@@ -69,14 +70,18 @@ class IpnAction
         $content = json_decode($input, true);
         $details = ArrayObject::ensureArrayObject($content);
 
-        // if we are too fast canceling a payment before we got an answer from PayPlug gateway
-        if (null === $details['id']) {
+        // null if we are too fast canceling a payment before we got an answer from PayPlug gateway;
+        // anything else that is not a string comes from a forged body
+        $payplugId = $details['id'];
+        if (!\is_string($payplugId)) {
             return new JsonResponse(null, Response::HTTP_UNAUTHORIZED);
         }
 
-        $payment = $this->paymentRepository->findOneByPayPlugPaymentId($details['id']);
+        $payment = $this->paymentRepository->findOneByPayPlugPaymentId($payplugId);
 
         if (null === $payment) {
+            PaymentReferenceLookupMissLogger::log($this->logger, $payplugId);
+
             return new JsonResponse(null, Response::HTTP_UNAUTHORIZED);
         }
 

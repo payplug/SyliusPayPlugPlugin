@@ -148,6 +148,48 @@ For anyone extending the plugin:
 | `templates/shared/form/select_payment/payment/choice.html.twig` | renders, for each payment method, the hookables of `sylius_shop.shared.form.select_payment.payment.choice.<factory_name>` together with those of `choice`, ordered by priority (the Scalapay widget, priority -100, comes after the payment card, `details` at 0), and adds `parent_form` to the `form` and `method` context. This is what the Sylius template does from 2.0.8; on Sylius 2.0.0 to 2.0.7 it is an addition |
 | Hooks of your own on `sylius_shop.shared.form.select_payment.payment.choice.<factory_name>` | are now rendered by the plugin template, on every supported Sylius version |
 
+# PayPlug payment references (PRE-3893)
+
+Payment and refund notifications now find their payment through the `payplug_payment_reference`
+table, which holds every PayPlug id recorded in the details of a PayPlug payment (payment, operation,
+refund, capture and cancellation ids). It is kept up to date whenever a payment is saved through
+Doctrine.
+
+What to do on upgrade:
+
+1. **Run `bin/console doctrine:migrations:migrate`.** The migration creates the table, then fills it
+   from the existing payments of the PayPlug gateways, read in batches of 500. It runs on MySQL,
+   MariaDB and PostgreSQL, and prints the number of references inserted and of payments skipped. A
+   payment is skipped when its details are not a JSON object or hold a PayPlug id already recorded
+   for another payment; if any is, run the command below to get their ids in the `payplug` log.
+   The migration opens no transaction: if it stops during the backfill, the table is kept and
+   running `doctrine:migrations:migrate` again completes it.
+   Its duration grows with the number of PayPlug payments: each batch of 500 costs two SELECTs, at
+   most one DELETE and one multi-row INSERT, so plan for it on a shop with many payments.
+   `--dry-run` writes nothing on a first run, but if the table already exists (an interrupted run,
+   or `doctrine:schema:update`), it completes the missing references as the command below would:
+   doctrine/migrations runs the backfill step on a dry run too.
+2. **If a notification for a payment created before the upgrade is not recognised** (the `payplug`
+   log channel then reports a PayPlug id matching no payment), run:
+
+   ```bash
+   bin/console payplug:payment-references:rebuild
+   ```
+
+   It rebuilds the references of every PayPlug payment from its details, can be run again at any
+   time, and prints the number of references it inserted and of payments it skipped; the `payplug`
+   log channel lists each skipped payment id and the reason.
+
+No change to the application's `Payment` class, its mapping or the `sylius_payment` table is needed.
+
+For anyone extending the plugin:
+
+| Added / changed | Notes |
+| --- | --- |
+| `Repository\PaymentRepositoryInterface::findOneByPayPlugPaymentId()` | same signature; matches the PayPlug ids recorded in the payment details exactly (case sensitive) instead of any substring of the details |
+| `OrderPay\Provider\NotifyRefundPaymentProvider::__construct()` | new required argument `LoggerInterface $logger` |
+| Payment details written outside Doctrine (raw SQL) | are not indexed until `payplug:payment-references:rebuild` is run |
+
 # Upgrading from 1.0.0
 
 1. Skip the faulty migration
