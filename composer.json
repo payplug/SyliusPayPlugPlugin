@@ -87,6 +87,7 @@
         "phpstan": "phpstan analyse src -c ruleset/phpstan.neon --memory-limit=4G",
         "phpunit": "phpunit tests/PHPUnit --colors=always",
         "phpunit:database": "@php -d memory_limit=-1 vendor/bin/phpunit tests/PHPUnit --group database --fail-on-empty-test-suite --colors=always",
+        "phpunit:all": "@php -d memory_limit=-1 vendor/bin/phpunit tests/PHPUnit --exclude-group none --colors=always",
         "test-coverage": "phpunit tests/PHPUnit --colors=always --coverage-clover=build/logs/clover.xml",
         "tests": [
             "@ecs",

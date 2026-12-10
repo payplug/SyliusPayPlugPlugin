@@ -172,8 +172,10 @@ jobs:
     #    MySQL get their schema from the migrations; PostgreSQL from the
     #    Doctrine mapping, since the plugin migrations are MySQL-only and
     #    `doctrine:schema:create` tries to create the existing `public`
-    #    schema. The tests need neither fixtures nor built assets, so only
-    #    the Composer dependencies are installed.
+    #    schema. A second, non-blocking PostgreSQL leg runs the migrations,
+    #    `doctrine:schema:validate` and the full PHPUnit suite. The tests
+    #    need neither fixtures nor built assets, so only the Composer
+    #    dependencies are installed.
     #    Target: Sylius 2.1 / Symfony 7.4 / PHP 8.2.
     # -----------------------------------------------------------------------
     database:
@@ -182,6 +184,8 @@ jobs:
         runs-on: ubuntu-latest
         permissions:
             contents: read
+        # Legs flagged "experimental" do not fail the workflow.
+        continue-on-error: ${{ matrix.database.experimental }}
         strategy:
             fail-fast: false
             matrix:
@@ -194,6 +198,9 @@ jobs:
                         ready-command: 'mysql -h 127.0.0.1 -u root -e "SELECT 1"'
                         url: 'mysql://root@127.0.0.1:3306/test_application_test?serverVersion=mariadb-10.4.11'
                         schema-command: 'doctrine:migration:migrate'
+                        validate-schema: false
+                        test-command: 'composer phpunit:database'
+                        experimental: false
                     -
                         name: 'MySQL 8.0'
                         image: 'mysql:8.0'
@@ -202,6 +209,9 @@ jobs:
                         ready-command: 'mysql -h 127.0.0.1 -u root -e "SELECT 1"'
                         url: 'mysql://root@127.0.0.1:3306/test_application_test?serverVersion=8.0'
                         schema-command: 'doctrine:migration:migrate'
+                        validate-schema: false
+                        test-command: 'composer phpunit:database'
+                        experimental: false
                     -
                         name: 'PostgreSQL 16'
                         image: 'postgres:16'
@@ -210,6 +220,23 @@ jobs:
                         ready-command: 'pg_isready -h 127.0.0.1 -U postgres'
                         url: 'postgresql://postgres:app@127.0.0.1:5432/test_application_test?serverVersion=16&charset=utf8'
                         schema-command: 'doctrine:schema:update --force'
+                        validate-schema: false
+                        test-command: 'composer phpunit:database'
+                        experimental: false
+                    # TODO(PRE-3892): drop "experimental" once the plugin migrations are PostgreSQL-compatible
+                    # (the full suite also needs PRE-3893), then enable "validate-schema" on every leg once the
+                    # migrations match the mapping on MariaDB and MySQL too.
+                    -
+                        name: 'PostgreSQL 16 - migrations, full suite'
+                        image: 'postgres:16'
+                        port: '5432'
+                        container-env: 'POSTGRES_PASSWORD=app'
+                        ready-command: 'pg_isready -h 127.0.0.1 -U postgres'
+                        url: 'postgresql://postgres:app@127.0.0.1:5432/test_application_test?serverVersion=16&charset=utf8'
+                        schema-command: 'doctrine:migration:migrate'
+                        validate-schema: true
+                        test-command: 'composer phpunit:all'
+                        experimental: true
         env:
             APP_ENV: test
             DATABASE_URL: '${{ matrix.database.url }}'
@@ -262,14 +289,33 @@ jobs:
                 run: 'make install-sylius-dependencies -e SYLIUS_VERSION=2.1.0 SYMFONY_VERSION=7.4'
             -
                 name: 'Create the database schema'
+                id: schema
                 env:
                     SCHEMA_COMMAND: '${{ matrix.database.schema-command }}'
                 run: |
                     php -d memory_limit=-1 vendor/bin/console doctrine:database:create -n
                     php -d memory_limit=-1 vendor/bin/console $SCHEMA_COMMAND -n
             -
-                name: 'Run the database tests'
-                run: 'composer phpunit:database'
+                name: 'Validate the database schema'
+                if: matrix.database.validate-schema
+                run: 'php -d memory_limit=-1 vendor/bin/console doctrine:schema:validate -n'
+            -
+                name: 'Run the tests'
+                env:
+                    TEST_COMMAND: '${{ matrix.database.test-command }}'
+                run: '$TEST_COMMAND'
+            -
+                name: 'Report the known migration failure'
+                if: failure() && matrix.database.experimental && steps.schema.outcome == 'failure'
+                env:
+                    LEG: '${{ matrix.database.name }}'
+                run: 'echo "::warning title=Non-blocking leg::$LEG failed in the migrate step: the plugin migrations are not PostgreSQL-compatible yet (PRE-3892)."'
+            -
+                name: 'Report the non-blocking leg failure'
+                if: failure() && matrix.database.experimental && steps.schema.outcome != 'failure'
+                env:
+                    LEG: '${{ matrix.database.name }}'
+                run: 'echo "::warning title=Non-blocking leg::$LEG is non-blocking but failed outside the migrate step: check its logs."'
 
     sonarcloud:
         if: always() && !failure() && !cancelled() && github.base_ref == 'develop'
