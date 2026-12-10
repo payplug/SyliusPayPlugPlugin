@@ -128,6 +128,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   through an indexed table of the PayPlug ids recorded in its details (payment, operation, refund,
   capture and cancellation ids), filled for existing payments by a migration, instead of a `LIKE` on
   the JSON `details` column, which also removes a full scan of the payment table on MySQL and MariaDB
+- On PostgreSQL, a payment notification whose order reference matches no order now fails with the
+  intended "Order with reference ... not found" error instead of a database error; the order is
+  only looked up by id when the reference is a positive integer written without leading zeros, so
+  on every database, MySQL and MariaDB included, a reference such as `007` or ` 12` no longer
+  matches an order by id
 
 ### Breaking changes for anyone extending the plugin
 
