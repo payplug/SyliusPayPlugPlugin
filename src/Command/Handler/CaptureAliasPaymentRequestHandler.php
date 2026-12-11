@@ -7,6 +7,7 @@ namespace PayPlug\SyliusPayPlugPlugin\Command\Handler;
 use PayPlug\SyliusPayPlugPlugin\Command\CaptureAliasPaymentRequest;
 use PayPlug\SyliusPayPlugPlugin\Command\PaymentCaptureFlow;
 use PayPlug\SyliusPayPlugPlugin\Entity\Card;
+use PayPlug\SyliusPayPlugPlugin\Exception\InvalidFrontUrlException;
 use PayPlug\SyliusPayPlugPlugin\Resolver\SelectedCardResolver;
 use PayPlug\SyliusPayPlugPlugin\Upc\AuthorizationDetails;
 use PayPlug\SyliusPayPlugPlugin\Upc\PaymentCaptureContextBuilder;
@@ -63,6 +64,10 @@ final class CaptureAliasPaymentRequestHandler
             $dto = $this->buildPaymentDto($common, $card, $order);
 
             $output = $this->unifiedApiPaymentCreator->createPayment($dto, $method);
+        } catch (InvalidFrontUrlException $e) {
+            $this->outcomeApplier->rejectFrontUrl($paymentRequest, $e, PaymentCaptureFlow::Alias);
+
+            return;
         } catch (ApiException | InvalidPaymentException | \LogicException $e) {
             $this->outcomeApplier->failPaymentRequest($paymentRequest, $payment, $e, PaymentCaptureFlow::Alias);
 

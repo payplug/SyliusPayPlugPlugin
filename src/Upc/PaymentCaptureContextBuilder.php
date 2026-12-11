@@ -4,16 +4,16 @@ declare(strict_types=1);
 
 namespace PayPlug\SyliusPayPlugPlugin\Upc;
 
+use PayPlug\SyliusPayPlugPlugin\Exception\InvalidFrontUrlException;
 use PayPlug\SyliusPayPlugPlugin\Gateway\PayPlugGatewayFactory;
+use PayPlug\SyliusPayPlugPlugin\Url\ReturnUrlProviderInterface;
 use PayplugUnifiedCore\Dto\BrowserDto;
 use PayplugUnifiedCore\Dto\CommonFieldsDto;
 use PayplugUnifiedCore\Dto\CustomerDto;
-use Sylius\Bundle\CoreBundle\OrderPay\Provider\UrlProviderInterface;
 use Sylius\Component\Core\Model\OrderInterface;
 use Sylius\Component\Core\Model\PaymentInterface;
 use Sylius\Component\Payment\Model\PaymentMethodInterface;
 use Sylius\Component\Payment\Model\PaymentRequestInterface;
-use Symfony\Component\DependencyInjection\Attribute\Autowire;
 use Symfony\Component\HttpFoundation\RequestStack;
 use Symfony\Component\Routing\Generator\UrlGeneratorInterface;
 
@@ -27,10 +27,7 @@ final class PaymentCaptureContextBuilder
 {
     public function __construct(
         private UrlGeneratorInterface $urlGenerator,
-        // Builds the successUrl/cancelUrl sent to the Unified API, so a 3DS/SCA challenge returns
-        // the shopper to this same /pay page afterwards.
-        #[Autowire(service: 'sylius_shop.provider.order_pay.after_pay_url')] // @phpstan-ignore-line
-        private UrlProviderInterface $afterPayUrlProvider,
+        private ReturnUrlProviderInterface $returnUrlProvider,
         private OrderAddressDtoCreator $orderAddressDtoCreator,
         private RequestStack $requestStack,
     ) {
@@ -41,6 +38,9 @@ final class PaymentCaptureContextBuilder
         return GatewayCredentialsResolver::resolve($method);
     }
 
+    /**
+     * @throws InvalidFrontUrlException
+     */
     public function buildCommonFields(
         string $accountId,
         int $amount,
@@ -67,9 +67,8 @@ final class PaymentCaptureContextBuilder
             ['hash' => (string) $paymentRequest->getHash()],
             UrlGeneratorInterface::ABSOLUTE_URL,
         );
-        $successUrl = $this->afterPayUrlProvider->getUrl($paymentRequest, UrlGeneratorInterface::ABSOLUTE_URL);
-        $common->successUrl = $successUrl;
-        $common->cancelUrl = $successUrl . '?' . http_build_query(['status' => 'canceled']);
+        $common->successUrl = $this->returnUrlProvider->getReturnUrl($paymentRequest);
+        $common->cancelUrl = $this->returnUrlProvider->getCancelUrl($paymentRequest);
         if (null !== $order) {
             // Any valid phone number is sent, even from another country than the address. The
             // creator's strict mode (requireRegionMatch: true) is there for a method that needs it.

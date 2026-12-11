@@ -34,7 +34,9 @@ final class StatusPaymentRequestHandler
         $paymentRequest = $this->paymentRequestProvider->provide($statusPaymentRequest);
         /** @var \Sylius\Component\Core\Model\PaymentInterface $payment */
         $payment = $paymentRequest->getPayment();
-        if ('' !== $statusPaymentRequest->getForcedStatus()) {
+        // The `status` query parameter of a return URL can be set by anyone opening it: only a
+        // cancel is taken from it, every other outcome is read from PayPlug.
+        if (PayPlugApiClientInterface::STATUS_CANCELED === $statusPaymentRequest->getForcedStatus()) {
             $this->handleForcedStatus($statusPaymentRequest, $paymentRequest);
 
             return;

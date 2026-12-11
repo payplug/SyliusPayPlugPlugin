@@ -6,6 +6,7 @@ namespace PayPlug\SyliusPayPlugPlugin\Command\Handler;
 
 use PayPlug\SyliusPayPlugPlugin\Command\CaptureHostedPaymentRequest;
 use PayPlug\SyliusPayPlugPlugin\Command\PaymentCaptureFlow;
+use PayPlug\SyliusPayPlugPlugin\Exception\InvalidFrontUrlException;
 use PayPlug\SyliusPayPlugPlugin\Upc\AuthorizationDetails;
 use PayPlug\SyliusPayPlugPlugin\Upc\CardDataFromPaymentMethodExtractor;
 use PayPlug\SyliusPayPlugPlugin\Upc\OperationStatusFetcherInterface;
@@ -67,6 +68,10 @@ final class CaptureHostedPaymentRequestHandler
             ]);
 
             $output = $this->unifiedApiPaymentCreator->createPayment($dto, $method);
+        } catch (InvalidFrontUrlException $e) {
+            $this->outcomeApplier->rejectFrontUrl($paymentRequest, $e, PaymentCaptureFlow::Hosted);
+
+            return;
         } catch (ApiException | InvalidHostedFieldException | \LogicException $e) {
             $this->outcomeApplier->failPaymentRequest($paymentRequest, $payment, $e, PaymentCaptureFlow::Hosted);
 

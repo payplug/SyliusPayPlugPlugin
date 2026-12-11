@@ -35,6 +35,7 @@ services:
             $unifiedApiBaseUrl: '%payplug.unified_api_base_url%'
             $unifiedApiVerifyTls: '%payplug.unified_api_verify_tls%'
             $hostedFieldsSdkUrl: '%payplug.hosted_fields_sdk_url%'
+            $allowedReturnUrls: '%payplug_sylius_payplug_plugin.headless.allowed_return_urls%'
 
     # `security.csrf.token_manager` is only registered while CSRF protection is enabled, so it is
     # injected with `@?`: a hard reference would break container compilation for an application
@@ -46,6 +47,16 @@ services:
     PayPlug\SyliusPayPlugPlugin\Action\Admin\AuthorizedPaymentController:
         arguments:
             $csrfTokenManager: '@?security.csrf.token_manager'
+
+    # The Shop providers only exist with the ShopBundle: `@?` keeps the container compiling without
+    # it, for an application whose front sends its own return URL.
+    PayPlug\SyliusPayPlugPlugin\Url\ReturnUrlProvider:
+        arguments:
+            $shopAfterPayUrlProvider: '@?sylius_shop.provider.order_pay.after_pay_url'
+            $shopFinalUrlProvider: '@?sylius_shop.provider.order_pay.final_url'
+
+    PayPlug\SyliusPayPlugPlugin\Url\ReturnUrlProviderInterface:
+        alias: PayPlug\SyliusPayPlugPlugin\Url\ReturnUrlProvider
 
     PayPlug\SyliusPayPlugPlugin\Repository\PaymentRepositoryInterface:
         class: PayPlug\SyliusPayPlugPlugin\Repository\PaymentRepository

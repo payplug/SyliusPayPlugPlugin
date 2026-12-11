@@ -1236,12 +1236,6 @@ parameters:
 			path: ../src/Provider/Payment/ApplePayPaymentProvider.php
 
 		-
-			message: '#^PHPDoc tag @var with type Payum\\Core\\Model\\GatewayConfigInterface is not subtype of type Sylius\\Component\\Payment\\Model\\GatewayConfigInterface\|null\.$#'
-			identifier: varTag.type
-			count: 1
-			path: ../src/Provider/PaymentTokenProvider.php
-
-		-
 			message: '#^PHPDoc tag @var with type Payum\\Core\\Model\\GatewayConfigInterface is not subtype of native type Sylius\\Component\\Payment\\Model\\GatewayConfigInterface\|null\.$#'
 			identifier: varTag.nativeType
 			count: 1

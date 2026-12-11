@@ -5,15 +5,20 @@ declare(strict_types=1);
 namespace Tests\PayPlug\SyliusPayPlugPlugin\PHPUnit\Upc;
 
 use Doctrine\Common\Collections\ArrayCollection;
+use PayPlug\SyliusPayPlugPlugin\Exception\InvalidFrontUrlException;
 use PayPlug\SyliusPayPlugPlugin\Gateway\PayPlugGatewayFactory;
 use PayPlug\SyliusPayPlugPlugin\Upc\OrderAddressDtoCreator;
 use PayPlug\SyliusPayPlugPlugin\Upc\PaymentCaptureContextBuilder;
+use PayPlug\SyliusPayPlugPlugin\Url\FrontUrlResolver;
+use PayPlug\SyliusPayPlugPlugin\Url\FrontUrlValidator;
+use PayPlug\SyliusPayPlugPlugin\Url\ReturnUrlProvider;
 use PayplugUnifiedCore\Dto\CommonFieldsDto;
 use PHPUnit\Framework\MockObject\MockObject;
 use PHPUnit\Framework\TestCase;
 use Sylius\Bundle\CoreBundle\OrderPay\Provider\UrlProviderInterface;
 use Sylius\Bundle\PayumBundle\Model\GatewayConfigInterface;
 use Sylius\Component\Core\Model\AddressInterface;
+use Sylius\Component\Core\Model\ChannelInterface;
 use Sylius\Component\Core\Model\CustomerInterface;
 use Sylius\Component\Core\Model\OrderInterface;
 use Sylius\Component\Core\Model\OrderItemInterface;
@@ -46,7 +51,11 @@ final class PaymentCaptureContextBuilderTest extends TestCase
 
         $this->builder = new PaymentCaptureContextBuilder(
             $this->urlGenerator,
-            $this->afterPayUrlProvider,
+            new ReturnUrlProvider(
+                new FrontUrlResolver(new FrontUrlValidator(['WEB_FR' => ['https://front.test/']])),
+                $this->urlGenerator,
+                $this->afterPayUrlProvider,
+            ),
             new OrderAddressDtoCreator(),
             $this->requestStack,
         );
@@ -204,6 +213,66 @@ final class PaymentCaptureContextBuilderTest extends TestCase
         self::assertSame('https://shop.test/payplug/notify/abc', $common->notificationUrl);
         self::assertSame('https://shop.test/order/00000042/pay', $common->successUrl);
         self::assertSame('https://shop.test/order/00000042/pay?status=canceled', $common->cancelUrl);
+    }
+
+    public function testBuildCommonFields_withAFrontUrl_returnsThroughThePluginRoute(): void
+    {
+        $this->urlGenerator->method('generate')->willReturnCallback(
+            static fn (string $route): string => 'payplug_payment_request_return' === $route ? 'https://shop.test/payplug/payment-requests/h/return' : 'https://shop.test/payplug/notify/abc',
+        );
+        $this->afterPayUrlProvider->expects(self::never())->method('getUrl');
+
+        $common = $this->builder->buildCommonFields('acct_123', 1000, 'EUR', ...$this->paymentRequestAndOrderWithPayload(['return_url' => 'https://front.test/return']));
+
+        self::assertSame('https://shop.test/payplug/payment-requests/h/return', $common->successUrl);
+        self::assertSame('https://shop.test/payplug/payment-requests/h/return?status=canceled', $common->cancelUrl);
+        self::assertSame('https://shop.test/payplug/notify/abc', $common->notificationUrl);
+    }
+
+    public function testBuildCommonFields_withoutFrontUrlNorShopBundle_throws(): void
+    {
+        $builder = new PaymentCaptureContextBuilder(
+            $this->urlGenerator,
+            new ReturnUrlProvider(new FrontUrlResolver(new FrontUrlValidator([])), $this->urlGenerator),
+            new OrderAddressDtoCreator(),
+            $this->requestStack,
+        );
+
+        $this->expectExceptionObject(new InvalidFrontUrlException('return_url', InvalidFrontUrlException::REASON_MISSING));
+
+        $builder->buildCommonFields('acct_123', 1000, 'EUR', ...$this->paymentRequestAndOrderWithPayload([]));
+    }
+
+    public function testBuildCommonFields_withAnOffAllowlistFrontUrl_throws(): void
+    {
+        $this->expectException(InvalidFrontUrlException::class);
+
+        $this->builder->buildCommonFields('acct_123', 1000, 'EUR', ...$this->paymentRequestAndOrderWithPayload(['return_url' => 'https://front.test.evil.com/']));
+    }
+
+    /**
+     * @param array<string, mixed> $payload
+     *
+     * @return array{0: PaymentRequestInterface&MockObject, 1: OrderInterface&MockObject}
+     */
+    private function paymentRequestAndOrderWithPayload(array $payload): array
+    {
+        $channel = $this->createMock(ChannelInterface::class);
+        $channel->method('getCode')->willReturn('WEB_FR');
+        $order = $this->createMock(OrderInterface::class);
+        $order->method('getNumber')->willReturn('00000042');
+        $order->method('getChannel')->willReturn($channel);
+
+        $payment = $this->createMock(PaymentInterface::class);
+        $payment->method('getId')->willReturn(42);
+        $payment->method('getOrder')->willReturn($order);
+
+        $paymentRequest = $this->createMock(PaymentRequestInterface::class);
+        $paymentRequest->method('getPayment')->willReturn($payment);
+        $paymentRequest->method('getHash')->willReturn(Uuid::v4());
+        $paymentRequest->method('getPayload')->willReturn($payload);
+
+        return [$paymentRequest, $order];
     }
 
     public function testBuildCommonFields_withNoOrder_fallsBackToPaymentIdAsOrderId(): void

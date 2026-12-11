@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace PayPlug\SyliusPayPlugPlugin\Upc;
 
 use PayPlug\SyliusPayPlugPlugin\Command\PaymentCaptureFlow;
+use PayPlug\SyliusPayPlugPlugin\Exception\InvalidFrontUrlException;
 use PayplugUnifiedCore\Contracts\IOrderStateMutator;
 use PayplugUnifiedCore\Output\PaymentOutput;
 use PayplugUnifiedCore\Utilities\Helpers\ExecCodeMapper;
@@ -53,6 +54,19 @@ final class PaymentCaptureOutcomeApplier
         ]);
         $paymentRequest->setResponseData(['error' => $e->getMessage()]);
         $this->notifyShopper();
+        $this->stateMachine->apply($paymentRequest, PaymentRequestTransitions::GRAPH, PaymentRequestTransitions::TRANSITION_FAIL);
+    }
+
+    public function rejectFrontUrl(
+        PaymentRequestInterface $paymentRequest,
+        InvalidFrontUrlException $exception,
+        PaymentCaptureFlow $flow,
+    ): void {
+        $this->logger->warning(\sprintf('[PayPlug][UPC] %s payment not created: front return URL rejected.', $flow->value), [
+            'field' => $exception->getField(),
+            'reason' => $exception->getReason(),
+        ]);
+        $paymentRequest->setResponseData($exception->toResponseData());
         $this->stateMachine->apply($paymentRequest, PaymentRequestTransitions::GRAPH, PaymentRequestTransitions::TRANSITION_FAIL);
     }
 

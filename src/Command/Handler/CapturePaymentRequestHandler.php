@@ -9,23 +9,22 @@ use PayPlug\SyliusPayPlugPlugin\ApiClient\PayPlugApiClientFactoryInterface;
 use PayPlug\SyliusPayPlugPlugin\ApiClient\PayPlugApiClientInterface;
 use PayPlug\SyliusPayPlugPlugin\Command\CapturePaymentRequest;
 use PayPlug\SyliusPayPlugPlugin\Creator\PayPlugPaymentDataCreator;
+use PayPlug\SyliusPayPlugPlugin\Exception\InvalidFrontUrlException;
 use PayPlug\SyliusPayPlugPlugin\Gateway\PproPaymentMethods;
 use PayPlug\SyliusPayPlugPlugin\Ppro\PproConfigurationRefresherInterface;
 use PayPlug\SyliusPayPlugPlugin\Ppro\PproRefusalClassifier;
+use PayPlug\SyliusPayPlugPlugin\Url\FrontUrlResolver;
+use PayPlug\SyliusPayPlugPlugin\Url\ReturnUrlProviderInterface;
 use Psr\Log\LoggerInterface;
 use Sylius\Abstraction\StateMachine\StateMachineInterface;
-use Sylius\Bundle\CoreBundle\OrderPay\Provider\FinalUrlProviderInterface;
-use Sylius\Bundle\CoreBundle\OrderPay\Provider\UrlProviderInterface;
 use Sylius\Bundle\PaymentBundle\Provider\PaymentRequestProviderInterface;
 use Sylius\Component\Core\Model\PaymentInterface;
 use Sylius\Component\Payment\Model\PaymentMethodInterface;
 use Sylius\Component\Payment\Model\PaymentRequestInterface;
 use Sylius\Component\Payment\PaymentRequestTransitions;
-use Symfony\Component\DependencyInjection\Attribute\Autowire;
 use Symfony\Component\HttpFoundation\RequestStack;
 use Symfony\Component\HttpFoundation\Session\FlashBagAwareSessionInterface;
 use Symfony\Component\Messenger\Attribute\AsMessageHandler;
-use Symfony\Component\Routing\Generator\UrlGeneratorInterface;
 
 #[AsMessageHandler]
 final class CapturePaymentRequestHandler
@@ -37,13 +36,11 @@ final class CapturePaymentRequestHandler
         private StateMachineInterface $stateMachine,
         private PayPlugApiClientFactoryInterface $apiClientFactory,
         private PayPlugPaymentDataCreator $paymentDataCreator,
-        #[Autowire(service: 'sylius_shop.provider.order_pay.after_pay_url')]
-        private UrlProviderInterface $afterPayUrlProvider,
+        private ReturnUrlProviderInterface $returnUrlProvider,
+        private FrontUrlResolver $frontUrlResolver,
         private LoggerInterface $logger,
         private PproConfigurationRefresherInterface $pproConfigurationRefresher,
         private PproRefusalClassifier $pproRefusalClassifier,
-        #[Autowire(service: 'sylius_shop.provider.order_pay.final_url')]
-        private FinalUrlProviderInterface $finalUrlProvider,
         private RequestStack $requestStack,
     ) {}
 
@@ -56,6 +53,18 @@ final class CapturePaymentRequestHandler
         $method = $payment->getMethod();
         if (null === $method) {
             throw new \LogicException('Payment method is not set for the payment.');
+        }
+
+        try {
+            $frontUrls = $this->frontUrlResolver->resolve($paymentRequest);
+            $hostedPayment = [
+                'return_url' => $this->returnUrlProvider->getReturnUrl($paymentRequest),
+                'cancel_url' => $this->returnUrlProvider->getCancelUrl($paymentRequest),
+            ];
+        } catch (InvalidFrontUrlException $exception) {
+            $this->rejectFrontUrl($paymentRequest, $exception);
+
+            return;
         }
 
         if (
@@ -80,14 +89,9 @@ final class CapturePaymentRequestHandler
 
         $client = $this->apiClientFactory->createForPaymentMethod($method);
         $data = $this->paymentDataCreator->create($payment)->getArrayCopy();
+        $data['hosted_payment'] = $hostedPayment;
 
-        $returnUrl = $this->afterPayUrlProvider->getUrl($paymentRequest, UrlGeneratorInterface::ABSOLUTE_URL);
-        $data['hosted_payment'] = [
-            'return_url' => $returnUrl,
-            'cancel_url' => $returnUrl . '?&' . http_build_query(['status' => PayPlugApiClientInterface::STATUS_CANCELED]),
-        ];
-
-        $paymentRequest->setPayload($data);
+        $paymentRequest->setPayload([...$data, ...$frontUrls->toPayload()]);
 
         try {
             $payplugPayment = $client->createPayment($data);
@@ -149,12 +153,29 @@ final class CapturePaymentRequestHandler
                 'refusal' => $refusal,
                 'limits_refreshed' => $refresh->refreshed && !$refresh->skipped,
             ]);
-            $responseData['redirect_url'] = $this->finalUrlProvider->getUrl($payment, UrlGeneratorInterface::ABSOLUTE_URL);
+            $finalUrl = $this->returnUrlProvider->getFinalUrl($payment);
+            if (null !== $finalUrl) {
+                $responseData['redirect_url'] = $finalUrl;
+            }
             $responseData['error'] = self::PPRO_NOT_AVAILABLE_MESSAGE;
             $this->addErrorFlash();
         }
 
         $paymentRequest->setResponseData($responseData);
+        $this->stateMachine->apply(
+            $paymentRequest,
+            PaymentRequestTransitions::GRAPH,
+            PaymentRequestTransitions::TRANSITION_FAIL,
+        );
+    }
+
+    private function rejectFrontUrl(PaymentRequestInterface $paymentRequest, InvalidFrontUrlException $exception): void
+    {
+        $this->logger->warning('[PayPlug] Front return URL rejected, no payment created.', [
+            'field' => $exception->getField(),
+            'reason' => $exception->getReason(),
+        ]);
+        $paymentRequest->setResponseData($exception->toResponseData());
         $this->stateMachine->apply(
             $paymentRequest,
             PaymentRequestTransitions::GRAPH,

@@ -42,6 +42,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   shopper switches with one click
 - Hosted Fields card form: each field shows a green border when valid, and a red border with a message
   under it when invalid
+- **Front return URLs**: a payment request created through the Shop API may carry `return_url` and
+  `cancel_url` in its payload, accepted only if they match the URLs allowed for the order's channel
+  (`pay_plug_sylius_pay_plug.headless.allowed_return_urls`); after paying or cancelling, the shopper
+  comes back through the plugin, which updates the payment status, then lands on the front URL with
+  a `payplug_status` hint. A URL that is not allowed fails the payment request before PayPlug is
+  called. The Apple Pay routes accept the same URLs for their `returnUrl` (see [UPGRADE.md](UPGRADE.md))
 
 > [!IMPORTANT]
 > Merchants will need to contact support to switch to the new authentication method.
@@ -84,6 +90,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Hosted Fields card form: the "select your network" label of co-branded cards sits under the card
   field, with its space reserved, instead of overlapping the next fields; an invalid card number
   message is shown on its own line under that label
+- PayPlug payments can be created without the Sylius ShopBundle, when the payment request carries a
+  `return_url`
+- The cancel URL sent to PayPlug for Bancontact, Wero, Scalapay, American Express, Apple Pay, Oney and
+  the redirected card payment ends with `?status=canceled` instead of `?&status=canceled`, read the
+  same way; the inert Payum actions keep their own URLs
 - The Hosted Fields card network and cardholder name are checked on the server: only CB, VISA and
   MASTERCARD are accepted, the name is composed (NFC) and trimmed like in the browser (Unicode spaces
   included) and must not contain control characters, and a submission that fails these checks sends
@@ -97,6 +108,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The fixed 48h waiting time on Oney refunds, counted from the last payment or refund
 - Scalapay-only minimum/maximum amount fields and their save-time constraint, replaced by the PPRO
   settings shared by Bancontact, Wero and Scalapay
+- The unused `PaymentTokenProvider` class
 
 ### Fixed
 - Integrated Payment no longer accepts a payment method id that does not belong to the order's
@@ -124,6 +136,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   on an overseas address (GP, MQ, RE, GF, YT, PM, BL, MF, NC, PF, WF), is no longer dropped from the
   billing and shipping details sent to PayPlug (Hosted Fields), and the overseas case is also fixed
   for the other payment methods; a local overseas number keeps its own territory
+- On return from PayPlug to the Sylius after-pay page, only a cancellation is taken from the return
+  URL: every other payment outcome (Bancontact, Wero, Scalapay, American Express, Oney, Apple Pay and
+  the redirected card payment) is read from PayPlug
 - Payment and refund notifications find their payment on PostgreSQL again: the payment is resolved
   through an indexed table of the PayPlug ids recorded in its details (payment, operation, refund,
   capture and cancellation ids), filled for existing payments by a migration, instead of a `LIKE` on
@@ -155,6 +170,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 | `HostedFieldsCaptureData::$last4`, `$expirationMonth`, `$expirationYear`, `$countryCode` | `$card->last4`, `$card->expirationMonth`, `$card->expirationYear`, `$card->countryCode` |
 | `PostPaymentSelectEventSubscriber::__construct()` | now also takes a `LoggerInterface` (container-built) |
 | Translation keys `ui.hosted_fields.network_selection.label` / `ui.hosted_fields.network_selection.tooltip` | none, the label is the SDK's own, localised through the `locale` option |
+| `CapturePaymentRequestHandler::__construct()` and `PaymentCaptureContextBuilder::__construct()` — the Shop after-pay and final URL providers dropped | `Url\ReturnUrlProviderInterface` (and `Url\FrontUrlResolver` for the handler), see [UPGRADE.md](UPGRADE.md) |
+| `Provider\PaymentTokenProvider` | none, it was not used |
 
 > [!WARNING]
 > Themes overriding `@PayPlugSyliusPayPlugPlugin/shop/hosted_fields/index.html.twig` must add the
