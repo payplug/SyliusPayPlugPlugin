@@ -5,14 +5,16 @@ declare(strict_types=1);
 namespace Tests\PayPlug\SyliusPayPlugPlugin\PHPUnit\Validator;
 
 use Doctrine\ORM\EntityManagerInterface;
+use PayPlug\SyliusPayPlugPlugin\Gateway\AmericanExpressGatewayFactory;
+use PayPlug\SyliusPayPlugPlugin\Gateway\ApplePayGatewayFactory;
 use PayPlug\SyliusPayPlugPlugin\Gateway\BancontactGatewayFactory;
 use PayPlug\SyliusPayPlugPlugin\Gateway\OneyGatewayFactory;
 use PayPlug\SyliusPayPlugPlugin\Gateway\PayPlugGatewayFactory;
 use PayPlug\SyliusPayPlugPlugin\Gateway\ScalapayGatewayFactory;
 use PayPlug\SyliusPayPlugPlugin\Gateway\Validator\Constraints\HasNoGatewayChannelConflict;
 use PayPlug\SyliusPayPlugPlugin\Gateway\Validator\Constraints\IsCanSavePaymentMethod;
-use PayPlug\SyliusPayPlugPlugin\Gateway\Validator\Constraints\IsScalapayAmountRangeValid;
 use PayPlug\SyliusPayPlugPlugin\Gateway\Validator\Constraints\PayplugPermission;
+use PayPlug\SyliusPayPlugPlugin\Gateway\WeroGatewayFactory;
 use PayPlug\SyliusPayPlugPlugin\Validator\PaymentMethodValidator;
 use PHPUnit\Framework\MockObject\MockObject;
 use PHPUnit\Framework\TestCase;
@@ -21,6 +23,7 @@ use Sylius\Component\Payment\Model\GatewayConfigInterface;
 use Symfony\Component\HttpFoundation\RequestStack;
 use Symfony\Component\HttpFoundation\Session\Flash\FlashBagInterface;
 use Symfony\Component\HttpFoundation\Session\Session;
+use Symfony\Component\Validator\ConstraintViolation;
 use Symfony\Component\Validator\ConstraintViolationList;
 use Symfony\Component\Validator\Validator\ValidatorInterface;
 
@@ -139,6 +142,59 @@ final class PaymentMethodValidatorTest extends TestCase
         $this->entityManager->expects(self::once())->method('flush');
 
         $this->paymentMethodValidator->process($paymentMethod);
+    }
+
+    /**
+     * The validator is mocked: whichever violation it reports, process() disables the method of every PayPlug factory.
+     *
+     * @dataProvider payplugFactories
+     */
+    public function testProcess_whenAnyViolationIsReported_disablesTheMethodForEveryFactory(
+        string $factoryName,
+    ): void
+    {
+        $paymentMethod = $this->buildPaymentMethod($factoryName, []);
+
+        $this->validator->method('validate')->willReturn(new ConstraintViolationList([
+            new ConstraintViolation('payplug_sylius_payplug_plugin.' . $factoryName . '.can_not_save_method_no_access', null, [], null, '', null),
+        ]));
+
+        $flashes = [];
+        $flashBag = $this->createMock(FlashBagInterface::class);
+        $flashBag->method('add')->willReturnCallback(static function (string $type, string $message) use (&$flashes): void {
+            $flashes[] = [$type, $message];
+        });
+        $session = $this->createMock(Session::class);
+        $session->method('getFlashBag')->willReturn($flashBag);
+        $this->requestStack->method('getSession')->willReturn($session);
+
+        $paymentMethod->expects(self::once())->method('disable');
+        $this->entityManager->expects(self::once())->method('flush');
+
+        $this->paymentMethodValidator->process($paymentMethod);
+
+        self::assertSame([
+            ['payplug_error', 'payplug_sylius_payplug_plugin.' . $factoryName . '.can_not_save_method_no_access'],
+            ['payplug_error', 'payplug_sylius_payplug_plugin.admin.payment_method_disabled'],
+        ], $flashes);
+    }
+
+    /**
+     * @return iterable<string, array{0: string}>
+     */
+    public static function payplugFactories(): iterable
+    {
+        foreach ([
+            PayPlugGatewayFactory::FACTORY_NAME,
+            OneyGatewayFactory::FACTORY_NAME,
+            BancontactGatewayFactory::FACTORY_NAME,
+            ApplePayGatewayFactory::FACTORY_NAME,
+            AmericanExpressGatewayFactory::FACTORY_NAME,
+            ScalapayGatewayFactory::FACTORY_NAME,
+            WeroGatewayFactory::FACTORY_NAME,
+        ] as $factoryName) {
+            yield $factoryName => [$factoryName];
+        }
     }
 
     // -------------------------------------------------------------------------
@@ -292,25 +348,26 @@ final class PaymentMethodValidatorTest extends TestCase
     }
 
     // -------------------------------------------------------------------------
-    // process() — Scalapay factory → base constraint + amount range constraint
+    // process() — PPRO factories → base constraints only
     // -------------------------------------------------------------------------
 
     /**
-     * Scalapay gateway config. Verifies both IsCanSavePaymentMethod and
-     * IsScalapayAmountRangeValid are passed to the validator (2 total).
+     * The PPRO amount and country settings are refused by the form before the save, so no PPRO
+     * gateway runs an amount constraint after it.
+     *
+     * @dataProvider pproFactories
      */
-    public function testProcess_scalapayFactory_validatesWithBaseAndAmountRangeConstraints(): void
+    public function testProcess_pproFactory_validatesWithTheDefaultConstraints(string $factoryName): void
     {
-        $paymentMethod = $this->buildPaymentMethod(ScalapayGatewayFactory::FACTORY_NAME, []);
+        $paymentMethod = $this->buildPaymentMethod($factoryName, []);
 
         $this->validator
             ->expects(self::once())
             ->method('validate')
             ->willReturnCallback(function ($subject, array $constraints) {
-                self::assertCount(3, $constraints);
-                self::assertInstanceOf(HasNoGatewayChannelConflict::class, $constraints[2]);
+                self::assertCount(2, $constraints);
                 self::assertInstanceOf(IsCanSavePaymentMethod::class, $constraints[0]);
-                self::assertInstanceOf(IsScalapayAmountRangeValid::class, $constraints[1]);
+                self::assertInstanceOf(HasNoGatewayChannelConflict::class, $constraints[1]);
 
                 return new ConstraintViolationList();
             })
@@ -322,6 +379,16 @@ final class PaymentMethodValidatorTest extends TestCase
         $this->requestStack->method('getSession')->willReturn($session);
 
         $this->paymentMethodValidator->process($paymentMethod);
+    }
+
+    /**
+     * @return iterable<string, array{0: string}>
+     */
+    public static function pproFactories(): iterable
+    {
+        yield 'bancontact' => [BancontactGatewayFactory::FACTORY_NAME];
+        yield 'scalapay' => [ScalapayGatewayFactory::FACTORY_NAME];
+        yield 'wero' => [WeroGatewayFactory::FACTORY_NAME];
     }
 
     // -------------------------------------------------------------------------
