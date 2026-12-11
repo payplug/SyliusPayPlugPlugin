@@ -14,6 +14,9 @@ use PayPlug\SyliusPayPlugPlugin\Upc\PaymentCaptureContextBuilder;
 use PayPlug\SyliusPayPlugPlugin\Upc\PaymentCaptureOutcomeApplier;
 use PayPlug\SyliusPayPlugPlugin\Upc\PayplugCardPersister;
 use PayPlug\SyliusPayPlugPlugin\Upc\UnifiedApiPaymentCreatorInterface;
+use PayPlug\SyliusPayPlugPlugin\Url\FrontUrlResolver;
+use PayPlug\SyliusPayPlugPlugin\Url\FrontUrlValidator;
+use PayPlug\SyliusPayPlugPlugin\Url\ReturnUrlProvider;
 use PayplugUnifiedCore\Contracts\IOrderStateMutator;
 use PayplugUnifiedCore\DataValues\PaymentOutcome;
 use PayplugUnifiedCore\Dto\HostedFieldDto;
@@ -27,6 +30,7 @@ use Sylius\Bundle\CoreBundle\OrderPay\Provider\UrlProviderInterface;
 use Sylius\Bundle\PaymentBundle\Provider\PaymentRequestProviderInterface;
 use Sylius\Bundle\PayumBundle\Model\GatewayConfigInterface;
 use Sylius\Component\Core\Model\AddressInterface;
+use Sylius\Component\Core\Model\ChannelInterface;
 use Sylius\Component\Core\Model\CustomerInterface;
 use Sylius\Component\Core\Model\OrderInterface;
 use Sylius\Component\Core\Model\PaymentInterface;
@@ -89,7 +93,16 @@ final class CaptureHostedPaymentRequestHandlerTest extends TestCase
             $this->stateMachine,
             $this->unifiedApiPaymentCreator,
             $this->operationStatusFetcher,
-            new PaymentCaptureContextBuilder($this->urlGenerator, $this->afterPayUrlProvider, new OrderAddressDtoCreator(), $this->requestStack),
+            new PaymentCaptureContextBuilder(
+                $this->urlGenerator,
+                new ReturnUrlProvider(
+                    new FrontUrlResolver(new FrontUrlValidator(['WEB_FR' => ['https://front.test/']])),
+                    $this->urlGenerator,
+                    $this->afterPayUrlProvider,
+                ),
+                new OrderAddressDtoCreator(),
+                $this->requestStack,
+            ),
             new PaymentCaptureOutcomeApplier($this->logger, $this->stateMachine, $this->orderStateMutator, $this->requestStack),
             new PayplugCardPersister($this->payplugCardFactory, $this->payplugCardRepository, $this->managerRegistry),
             $this->logger,
@@ -102,6 +115,7 @@ final class CaptureHostedPaymentRequestHandlerTest extends TestCase
         string $currency = 'EUR',
         ?array $gatewayConfig = ['hfIdentifier' => 'acct_123'],
         ?AddressInterface $billingAddress = null,
+        mixed $payload = null,
     ): PaymentRequestInterface&MockObject
     {
         $method = $this->createMock(PaymentMethodInterface::class);
@@ -115,8 +129,11 @@ final class CaptureHostedPaymentRequestHandlerTest extends TestCase
         $customer->method('getId')->willReturn(7);
         $customer->method('getEmail')->willReturn('customer@example.com');
 
+        $channel = $this->createMock(ChannelInterface::class);
+        $channel->method('getCode')->willReturn('WEB_FR');
         $order = $this->createMock(OrderInterface::class);
         $order->method('getCustomer')->willReturn($customer);
+        $order->method('getChannel')->willReturn($channel);
         $order->method('getBillingAddress')->willReturn($billingAddress);
 
         $payment = $this->createMock(PaymentInterface::class);
@@ -129,6 +146,7 @@ final class CaptureHostedPaymentRequestHandlerTest extends TestCase
 
         $paymentRequest = $this->createMock(PaymentRequestInterface::class);
         $paymentRequest->method('getPayment')->willReturn($payment);
+        $paymentRequest->method('getPayload')->willReturn($payload);
         $paymentRequest->method('getHash')->willReturn(Uuid::v4());
 
         $this->paymentRequestProvider->method('provide')->willReturn($paymentRequest);
@@ -751,6 +769,60 @@ final class CaptureHostedPaymentRequestHandlerTest extends TestCase
             ->willReturn(new PaymentOutput(201, '{"id":"pay_1","execCode":"0000"}', null, null, 'alias_new_1'));
 
         $this->payplugCardRepository->expects(self::never())->method('add');
+
+        $this->handler->__invoke(new CaptureHostedPaymentRequest(null));
+    }
+
+    /**
+     * @dataProvider rejectedFrontUrlPayloads
+     *
+     * @param array<string, mixed> $payload
+     */
+    public function testInvoke_withARejectedFrontUrl_failsWithTheFieldBeforeAnyUnifiedApiCall(
+        array $payload,
+        string $field,
+    ): void
+    {
+        $paymentRequest = $this->paymentRequestWithPayment(['hosted_fields_token' => 'hf_token_abc'], payload: $payload);
+
+        $this->unifiedApiPaymentCreator->expects(self::never())->method('createPayment');
+        $paymentRequest->expects(self::once())->method('setResponseData')
+            ->with(['error' => 'payplug_sylius_payplug_plugin.error.invalid_return_url', 'field' => $field]);
+        $this->stateMachine->expects(self::once())->method('apply')
+            ->with($paymentRequest, PaymentRequestTransitions::GRAPH, PaymentRequestTransitions::TRANSITION_FAIL);
+        $this->logger->expects(self::once())->method('warning');
+        $this->logger->expects(self::never())->method('error');
+
+        $this->handler->__invoke(new CaptureHostedPaymentRequest(null));
+    }
+
+    /**
+     * @return iterable<string, array{0: array<string, mixed>, 1: string}>
+     */
+    public static function rejectedFrontUrlPayloads(): iterable
+    {
+        yield 'off-allowlist return URL' => [['return_url' => 'https://example.org/'], 'return_url'];
+        yield 'near subdomain' => [['return_url' => 'https://front.test.evil.com/'], 'return_url'];
+        yield 'javascript scheme' => [['return_url' => 'javascript:alert(1)'], 'return_url'];
+        yield 'relative URL' => [['return_url' => '/retour.html'], 'return_url'];
+        yield 'off-allowlist cancel URL' => [['return_url' => 'https://front.test/return', 'cancel_url' => 'https://example.org/'], 'cancel_url'];
+    }
+
+    public function testInvoke_withAFrontUrl_returnsThroughThePluginRoute(): void
+    {
+        $this->paymentRequestWithPayment(['hosted_fields_token' => 'hf_token_abc'], payload: ['return_url' => 'https://front.test/return']);
+        $this->urlGenerator->method('generate')->willReturnCallback(
+            static fn (string $route): string => 'payplug_payment_request_return' === $route ? 'https://shop.test/payplug/payment-requests/h/return' : 'https://shop.test/notify',
+        );
+
+        $this->unifiedApiPaymentCreator->expects(self::once())->method('createPayment')
+            ->with(self::callback(function (object $dto): bool {
+                self::assertSame('https://shop.test/payplug/payment-requests/h/return', $dto->common->successUrl);
+                self::assertSame('https://shop.test/payplug/payment-requests/h/return?status=canceled', $dto->common->cancelUrl);
+
+                return true;
+            }))
+            ->willReturn(new PaymentOutput(201, '{"id":"pay_1"}', null, '<form>3ds</form>', null));
 
         $this->handler->__invoke(new CaptureHostedPaymentRequest(null));
     }

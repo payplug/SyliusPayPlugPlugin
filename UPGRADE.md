@@ -190,6 +190,120 @@ For anyone extending the plugin:
 | `OrderPay\Provider\NotifyRefundPaymentProvider::__construct()` | new required argument `LoggerInterface $logger` |
 | Payment details written outside Doctrine (raw SQL) | are not indexed until `payplug:payment-references:rebuild` is run |
 
+# Front return and cancel URLs (PRE-3955)
+
+A decoupled front can choose where the shopper lands after paying or cancelling at PayPlug. Without
+any configuration nothing changes: PayPlug sends the shopper back to the Sylius after-pay page, then
+to the Twig thank-you or order page.
+
+## Allowed URLs
+
+The front URLs a channel accepts are listed per channel code:
+
+```yaml
+# config/packages/payplug.yaml
+pay_plug_sylius_pay_plug:
+    headless:
+        allowed_return_urls:
+            WEB_FR: ['https://shop.example.fr/checkout/return']
+            WEB_US: ['%env(FRONT_RETURN_URL)%']
+```
+
+A front URL is accepted when its scheme, host and port are those of an allowed URL and its path is
+that URL's path or below it (`/checkout/return/done` is under `/checkout/return`,
+`/checkout/return-x` is not); its query and fragment are free. Only `https` is accepted, and `http`
+only for `localhost` and `127.0.0.1`. Relative URLs, other schemes, user info, backslashes, `..`
+segments and URLs over 2048 characters are refused.
+
+## Payload of the payment request
+
+`POST /api/v2/shop/orders/{tokenValue}/payment-requests`:
+
+```json
+{
+    "paymentId": 42,
+    "paymentMethodCode": "bancontact",
+    "action": "capture",
+    "payload": {
+        "return_url": "https://shop.example.fr/checkout/return?order=XYZ",
+        "cancel_url": "https://shop.example.fr/checkout/return?order=XYZ&cancelled=1"
+    }
+}
+```
+
+| Key | Required | Meaning |
+| --- | --- | --- |
+| `return_url` | when `cancel_url` is sent | where the shopper lands after the payment, whatever its outcome |
+| `cancel_url` | no | where the shopper lands after cancelling at PayPlug; `return_url` otherwise |
+
+When a key is sent and its value is not a string, not an allowed URL, or the order's channel has no
+allowed URL, no PayPlug payment is created: the payment request is `failed` with
+`responseData: {"error": "payplug_sylius_payplug_plugin.error.invalid_return_url", "field": "return_url"}`
+(or `"cancel_url"`). Without either key, the payment request behaves as before.
+
+## What the front does on return
+
+1. Read `responseData.redirect_url` (or `redirect_html`, the 3-D Secure form of Hosted Fields) from
+   the payment request and send the shopper there.
+2. After the payment, PayPlug sends the shopper to `/payplug/payment-requests/{hash}/return`. The
+   plugin updates the payment status there, as the Sylius after-pay page does, then redirects to the
+   front URL with `payplug_status=completed|failed|canceled|pending` added to its query. A canceled
+   payment goes to `cancel_url`, every other outcome to `return_url`. The allowlist is checked again
+   at this point; a URL no longer allowed falls back to the Sylius order page.
+3. `payplug_status` is a hint only. The front reads the payment state with
+   `GET /api/v2/shop/orders/{tokenValue}` (the capture payment request itself stays readable with
+   `GET /api/v2/shop/payment-requests/{hash}`). While it is still `new` or `processing` (PayPlug's
+   notification not received yet, typically after 3-D Secure), the front polls that endpoint for a
+   few seconds (for example every second, ten times), then shows a pending page; the notification
+   completes the payment later.
+
+Apple Pay: the `payplug_shop_checkout_apple_prepare`, `payplug_shop_checkout_apple_confirm` and
+`payplug_shop_checkout_apple_cancel` routes accept the same `return_url` and `cancel_url`, in their
+JSON body, form or query. `data.returnUrl` is then the front URL with `payplug_status`: `return_url`
+on success, `cancel_url` (or `return_url`) on failure or cancel. An invalid URL answers
+`400 {"success": false, "data": {"errors": "invalid_return_url"}}`.
+
+## Without the ShopBundle
+
+The capture handlers no longer depend on the ShopBundle services: an application without it can
+create PayPlug payments as long as each payment request carries a `return_url`. Without one and
+without the ShopBundle, no PayPlug payment is created and the payment request is `failed` with
+`responseData: {"error": "payplug_sylius_payplug_plugin.error.invalid_return_url", "field": "return_url"}`.
+
+## Limits
+
+- **Retry of an already created payment**: when a payment request is sent again for a payment
+  PayPlug already created, the shopper is sent to the existing PayPlug page, which keeps the return
+  URL of the first attempt. A first attempt from the Twig checkout returns to Twig even if the
+  second one carries a front URL.
+- **Deferred capture**: an authorized payment comes back with `payplug_status=completed`.
+- **Bancontact, Wero or Scalapay refused for the billing country or the amount**: the response
+  carries `error: payplug_sylius_payplug_plugin.error.ppro_not_available`, and a `redirect_url` to
+  the Sylius order page only when the ShopBundle is installed.
+- **The return route answers with a redirect**, not with the JSON of the routes the front calls: it
+  is the page PayPlug sends the shopper's browser to. It only serves the capture payment requests of
+  PayPlug payment methods; any other hash is a 404.
+- **Return status**: only a cancellation is taken from the `status` parameter of the return URL;
+  every other outcome is read from PayPlug.
+
+## Routing
+
+`/payplug/payment-requests/{hash}/return` (`payplug_payment_request_return`) is declared as an
+attribute on the controller (`src/Controller/PaymentRequestReturnController.php`), loaded by the
+existing `src/Controller/` import of `@PayPlugSyliusPayPlugPlugin/config/routing/shop.yaml`, itself
+imported by `@PayPlugSyliusPayPlugPlugin/config/routing.yaml`. An application that imports the
+plugin routes one by one instead of these files must add this route.
+
+For anyone extending the plugin:
+
+| Added / changed | Notes |
+| --- | --- |
+| `Url\ReturnUrlProviderInterface` | builds the return and cancel URLs sent to PayPlug, and the PPRO refusal URL |
+| `Command\Handler\CapturePaymentRequestHandler::__construct()` | takes `ReturnUrlProviderInterface` and `FrontUrlResolver` instead of the Shop after-pay and final URL providers |
+| `Upc\PaymentCaptureContextBuilder::__construct()` | takes `ReturnUrlProviderInterface` instead of the Shop after-pay URL provider |
+| Cancel URL of the redirect payment methods | `<after-pay URL>?status=canceled` instead of `<after-pay URL>?&status=canceled`, read the same way |
+| `Provider\PaymentTokenProvider` | removed, it was not used |
+
 # Upgrading from 1.0.0
 
 1. Skip the faulty migration

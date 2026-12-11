@@ -224,3 +224,4 @@ payplug_sylius_payplug_plugin:
             Attention, assurez vous qu'un déclencheur de la capture différée a bien été ajouté dans le code source du projet
     error:
         ppro_not_available: "Ce moyen de paiement n'est pas disponible pour votre pays de facturation ou pour ce montant. Veuillez choisir un autre moyen de paiement."
+        invalid_return_url: "Cette URL de retour n'est pas autorisée pour ce canal."

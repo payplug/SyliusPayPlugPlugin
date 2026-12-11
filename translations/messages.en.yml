@@ -204,3 +204,4 @@ payplug_sylius_payplug_plugin:
             Please ensure that a delayed capture trigger has been added to the project source code.
     error:
         ppro_not_available: "This payment method is not available for your billing country or for this amount. Please choose another payment method."
+        invalid_return_url: "This return URL is not allowed for this channel."

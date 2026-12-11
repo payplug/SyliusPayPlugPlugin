@@ -17,6 +17,9 @@ use PayPlug\SyliusPayPlugPlugin\Gateway\WeroGatewayFactory;
 use PayPlug\SyliusPayPlugPlugin\Ppro\PproConfigurationRefresherInterface;
 use PayPlug\SyliusPayPlugPlugin\Ppro\PproRefreshResult;
 use PayPlug\SyliusPayPlugPlugin\Ppro\PproRefusalClassifier;
+use PayPlug\SyliusPayPlugPlugin\Url\FrontUrlResolver;
+use PayPlug\SyliusPayPlugPlugin\Url\FrontUrlValidator;
+use PayPlug\SyliusPayPlugPlugin\Url\ReturnUrlProvider;
 use PHPUnit\Framework\MockObject\MockObject;
 use PHPUnit\Framework\TestCase;
 use Psr\Log\LoggerInterface;
@@ -25,6 +28,8 @@ use Sylius\Bundle\CoreBundle\OrderPay\Provider\FinalUrlProviderInterface;
 use Sylius\Bundle\CoreBundle\OrderPay\Provider\UrlProviderInterface;
 use Sylius\Bundle\PaymentBundle\Provider\PaymentRequestProviderInterface;
 use Sylius\Bundle\PayumBundle\Model\GatewayConfig;
+use Sylius\Component\Core\Model\Channel;
+use Sylius\Component\Core\Model\Order;
 use Sylius\Component\Core\Model\Payment;
 use Sylius\Component\Core\Model\PaymentMethod;
 use Sylius\Component\Payment\Model\PaymentRequest;
@@ -33,6 +38,8 @@ use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\RequestStack;
 use Symfony\Component\HttpFoundation\Session\Session;
 use Symfony\Component\HttpFoundation\Session\Storage\MockArraySessionStorage;
+use Symfony\Component\Routing\Generator\UrlGeneratorInterface;
+use Symfony\Component\Uid\Uuid;
 
 final class CapturePaymentRequestHandlerTest extends TestCase
 {
@@ -41,6 +48,16 @@ final class CapturePaymentRequestHandlerTest extends TestCase
     private const POSTCODE_REFUSAL = '{"object":"error","message":"The parameters you sent are invalid.","details":{"billing":{"postcode":"Invalid postcode."}}}';
 
     private const RETRY_URL = 'https://shop.test/en_US/order/token123';
+
+    private const AFTER_PAY_URL = 'https://shop.test/after-pay/hash';
+
+    private const HASH = '0198c0de-0000-7000-8000-000000000001';
+
+    private const PLUGIN_RETURN_URL = 'https://shop.test/payplug/payment-requests/' . self::HASH . '/return';
+
+    private const FRONT_RETURN_URL = 'http://localhost:3010/retour.html?result=return';
+
+    private const FRONT_CANCEL_URL = 'http://localhost:3010/retour.html?result=cancel';
 
     private PaymentRequestProviderInterface&MockObject $paymentRequestProvider;
 
@@ -56,6 +73,14 @@ final class CapturePaymentRequestHandlerTest extends TestCase
 
     private RequestStack $requestStack;
 
+    private PayPlugApiClientFactoryInterface&MockObject $clientFactory;
+
+    private PayPlugPaymentDataCreator&MockObject $dataCreator;
+
+    private UrlProviderInterface&MockObject $afterPayUrlProvider;
+
+    private UrlGeneratorInterface&MockObject $urlGenerator;
+
     private CapturePaymentRequestHandler $handler;
 
     protected function setUp(): void
@@ -69,25 +94,40 @@ final class CapturePaymentRequestHandlerTest extends TestCase
         $this->logger = $this->createMock(LoggerInterface::class);
         $this->requestStack = new RequestStack();
 
-        $clientFactory = $this->createMock(PayPlugApiClientFactoryInterface::class);
-        $clientFactory->method('createForPaymentMethod')->willReturn($this->client);
+        $this->clientFactory = $this->createMock(PayPlugApiClientFactoryInterface::class);
+        $this->clientFactory->method('createForPaymentMethod')->willReturn($this->client);
 
-        $dataCreator = $this->createMock(PayPlugPaymentDataCreator::class);
-        $dataCreator->method('create')->willReturn(new ArrayObject(['amount' => 1000, 'currency' => 'EUR']));
+        $this->dataCreator = $this->createMock(PayPlugPaymentDataCreator::class);
+        $this->dataCreator->method('create')->willReturn(new ArrayObject(['amount' => 1000, 'currency' => 'EUR']));
 
-        $afterPayUrlProvider = $this->createMock(UrlProviderInterface::class);
-        $afterPayUrlProvider->method('getUrl')->willReturn('https://shop.test/after-pay/hash');
+        $this->afterPayUrlProvider = $this->createMock(UrlProviderInterface::class);
+        $this->afterPayUrlProvider->method('getUrl')->willReturn(self::AFTER_PAY_URL);
 
-        $this->handler = new CapturePaymentRequestHandler(
+        $this->urlGenerator = $this->createMock(UrlGeneratorInterface::class);
+        $this->urlGenerator->method('generate')->willReturn(self::PLUGIN_RETURN_URL);
+
+        $this->handler = $this->handler();
+    }
+
+    private function handler(bool $withShop = true): CapturePaymentRequestHandler
+    {
+        $frontUrlResolver = new FrontUrlResolver(new FrontUrlValidator(['WEB_FR' => ['http://localhost:3010/']]));
+
+        return new CapturePaymentRequestHandler(
             $this->paymentRequestProvider,
             $this->stateMachine,
-            $clientFactory,
-            $dataCreator,
-            $afterPayUrlProvider,
+            $this->clientFactory,
+            $this->dataCreator,
+            new ReturnUrlProvider(
+                $frontUrlResolver,
+                $this->urlGenerator,
+                $withShop ? $this->afterPayUrlProvider : null,
+                $withShop ? $this->finalUrlProvider : null,
+            ),
+            $frontUrlResolver,
             $this->logger,
             $this->refresher,
             new PproRefusalClassifier(),
-            $this->finalUrlProvider,
             $this->requestStack,
         );
     }
@@ -270,6 +310,166 @@ final class CapturePaymentRequestHandlerTest extends TestCase
         self::assertSame('pay_123', $paymentRequest->getPayment()->getDetails()['payment_id']);
     }
 
+    /**
+     * Without a front URL, PayPlug gets the Shop after-pay URL as before; the cancel URL is that URL
+     * with `?status=canceled` (it was `?&status=canceled`, parsed the same way).
+     */
+    public function testWithoutFrontUrlPayplugGetsTheShopAfterPayUrls(): void
+    {
+        $paymentRequest = $this->paymentRequest(WeroGatewayFactory::FACTORY_NAME);
+        $this->client->expects(self::once())->method('createPayment')->with([
+            'amount' => 1000,
+            'currency' => 'EUR',
+            'hosted_payment' => [
+                'return_url' => self::AFTER_PAY_URL,
+                'cancel_url' => self::AFTER_PAY_URL . '?status=canceled',
+            ],
+        ])->willReturn($this->createdPayment());
+
+        ($this->handler)(new CapturePaymentRequest('hash'));
+
+        self::assertSame([
+            'amount' => 1000,
+            'currency' => 'EUR',
+            'hosted_payment' => [
+                'return_url' => self::AFTER_PAY_URL,
+                'cancel_url' => self::AFTER_PAY_URL . '?status=canceled',
+            ],
+        ], $paymentRequest->getPayload());
+    }
+
+    public function testWithAFrontUrlPayplugReturnsThroughThePluginRouteAndThePayloadKeepsTheFrontUrls(): void
+    {
+        $paymentRequest = $this->paymentRequest(WeroGatewayFactory::FACTORY_NAME, [
+            'return_url' => self::FRONT_RETURN_URL,
+            'cancel_url' => self::FRONT_CANCEL_URL,
+        ]);
+        $this->afterPayUrlProvider->expects(self::never())->method('getUrl');
+        $this->client->expects(self::once())->method('createPayment')->with(self::callback(
+            static fn (array $data): bool => [
+                'return_url' => self::PLUGIN_RETURN_URL,
+                'cancel_url' => self::PLUGIN_RETURN_URL . '?status=canceled',
+            ] === $data['hosted_payment'] && !isset($data['return_url']),
+        ))->willReturn($this->createdPayment());
+        $this->expectTransition(PaymentRequestTransitions::TRANSITION_COMPLETE);
+
+        ($this->handler)(new CapturePaymentRequest('hash'));
+
+        $payload = $paymentRequest->getPayload();
+        self::assertIsArray($payload);
+        self::assertSame(self::FRONT_RETURN_URL, $payload['return_url']);
+        self::assertSame(self::FRONT_CANCEL_URL, $payload['cancel_url']);
+        self::assertSame(self::PLUGIN_RETURN_URL, $payload['hosted_payment']['return_url']);
+        self::assertSame('https://secure.payplug.com/pay/123', $paymentRequest->getResponseData()['redirect_url']);
+    }
+
+    public function testWithAFrontUrlAndNoShopBundleThePaymentIsCreated(): void
+    {
+        $this->paymentRequest(WeroGatewayFactory::FACTORY_NAME, ['return_url' => self::FRONT_RETURN_URL]);
+        $this->client->expects(self::once())->method('createPayment')->willReturn($this->createdPayment());
+        $this->expectTransition(PaymentRequestTransitions::TRANSITION_COMPLETE);
+
+        ($this->handler(withShop: false))(new CapturePaymentRequest('hash'));
+    }
+
+    /**
+     * @dataProvider rejectedFrontUrls
+     *
+     * @param array<string, mixed> $payload
+     */
+    public function testARejectedFrontUrlFailsThePaymentRequestBeforeAnyPayplugCall(array $payload, string $field): void
+    {
+        $paymentRequest = $this->paymentRequest(WeroGatewayFactory::FACTORY_NAME, $payload);
+        $this->clientFactory->expects(self::never())->method('createForPaymentMethod');
+        $this->client->expects(self::never())->method('createPayment');
+        $this->expectTransition(PaymentRequestTransitions::TRANSITION_FAIL);
+        $this->logger->expects(self::once())->method('warning');
+
+        ($this->handler)(new CapturePaymentRequest('hash'));
+
+        self::assertSame(
+            ['error' => 'payplug_sylius_payplug_plugin.error.invalid_return_url', 'field' => $field],
+            $paymentRequest->getResponseData(),
+        );
+        self::assertSame([], $paymentRequest->getPayment()->getDetails());
+    }
+
+    /**
+     * @return iterable<string, array{0: array<string, mixed>, 1: string}>
+     */
+    public static function rejectedFrontUrls(): iterable
+    {
+        yield 'off-allowlist host' => [['return_url' => 'https://example.org/'], 'return_url'];
+        yield 'near subdomain' => [['return_url' => 'http://localhost.evil.com:3010/retour.html'], 'return_url'];
+        yield 'javascript scheme' => [['return_url' => 'javascript:alert(1)'], 'return_url'];
+        yield 'relative URL' => [['return_url' => '/retour.html'], 'return_url'];
+        yield 'off-allowlist cancel URL' => [['return_url' => self::FRONT_RETURN_URL, 'cancel_url' => 'https://example.org/'], 'cancel_url'];
+    }
+
+    public function testAFrontUrlOnAChannelWithoutAllowlistIsRejected(): void
+    {
+        $paymentRequest = $this->paymentRequest(WeroGatewayFactory::FACTORY_NAME, ['return_url' => self::FRONT_RETURN_URL], 'WEB_US');
+        $this->client->expects(self::never())->method('createPayment');
+        $this->expectTransition(PaymentRequestTransitions::TRANSITION_FAIL);
+
+        ($this->handler)(new CapturePaymentRequest('hash'));
+
+        self::assertSame('payplug_sylius_payplug_plugin.error.invalid_return_url', $paymentRequest->getResponseData()['error']);
+    }
+
+    public function testARejectedFrontUrlIsAlsoRefusedForAnAlreadyCreatedPayment(): void
+    {
+        $paymentRequest = $this->paymentRequest(WeroGatewayFactory::FACTORY_NAME, ['return_url' => 'https://example.org/']);
+        $paymentRequest->getPayment()->setDetails([
+            'status' => PayPlugApiClientInterface::STATUS_CREATED,
+            'factory_name' => WeroGatewayFactory::FACTORY_NAME,
+            'payment_id' => 'pay_123',
+        ]);
+        $this->expectTransition(PaymentRequestTransitions::TRANSITION_FAIL);
+
+        ($this->handler)(new CapturePaymentRequest('hash'));
+
+        self::assertSame('payplug_sylius_payplug_plugin.error.invalid_return_url', $paymentRequest->getResponseData()['error']);
+    }
+
+    public function testWithoutFrontUrlNorShopBundleThePaymentRequestFailsWithoutAPayment(): void
+    {
+        $paymentRequest = $this->paymentRequest(WeroGatewayFactory::FACTORY_NAME);
+        $this->clientFactory->expects(self::never())->method('createForPaymentMethod');
+        $this->client->expects(self::never())->method('createPayment');
+        $this->expectTransition(PaymentRequestTransitions::TRANSITION_FAIL);
+
+        ($this->handler(withShop: false))(new CapturePaymentRequest('hash'));
+
+        self::assertSame(
+            ['error' => 'payplug_sylius_payplug_plugin.error.invalid_return_url', 'field' => 'return_url'],
+            $paymentRequest->getResponseData(),
+        );
+        self::assertSame([], $paymentRequest->getPayment()->getDetails());
+    }
+
+    public function testPproRefusalWithoutShopBundleHasNoRedirectUrl(): void
+    {
+        $paymentRequest = $this->paymentRequest(WeroGatewayFactory::FACTORY_NAME, ['return_url' => self::FRONT_RETURN_URL]);
+        $this->client->method('createPayment')->willThrowException(new BadRequestException('Bad request', self::COUNTRY_REFUSAL, 400));
+        $this->refresher->method('refreshIfStale')->willReturn(new PproRefreshResult(true));
+        $this->expectTransition(PaymentRequestTransitions::TRANSITION_FAIL);
+
+        ($this->handler(withShop: false))(new CapturePaymentRequest('hash'));
+
+        $data = $paymentRequest->getResponseData();
+        self::assertArrayNotHasKey('redirect_url', $data);
+        self::assertSame('payplug_sylius_payplug_plugin.error.ppro_not_available', $data['error']);
+    }
+
+    private function createdPayment(): PayplugPayment
+    {
+        return PayplugPayment::fromAttributes([
+            'id' => 'pay_123',
+            'hosted_payment' => ['payment_url' => 'https://secure.payplug.com/pay/123'],
+        ]);
+    }
+
     private function expectTransition(string $transition): void
     {
         $this->stateMachine->expects(self::once())->method('apply')->with(
@@ -279,8 +479,17 @@ final class CapturePaymentRequestHandlerTest extends TestCase
         );
     }
 
-    private function paymentRequest(string $factoryName): PaymentRequest
+    private function paymentRequest(
+        string $factoryName,
+        mixed $payload = null,
+        string $channelCode = 'WEB_FR',
+    ): PaymentRequest
     {
+        $channel = new Channel();
+        $channel->setCode($channelCode);
+        $order = new Order();
+        $order->setChannel($channel);
+
         $gatewayConfig = new GatewayConfig();
         $gatewayConfig->setFactoryName($factoryName);
         $gatewayConfig->setGatewayName($factoryName);
@@ -290,11 +499,14 @@ final class CapturePaymentRequestHandlerTest extends TestCase
         $method->setGatewayConfig($gatewayConfig);
 
         $payment = new Payment();
+        $payment->setOrder($order);
         $payment->setMethod($method);
         $payment->setAmount(1000);
         $payment->setCurrencyCode('EUR');
 
         $paymentRequest = new PaymentRequest($payment, $method);
+        $paymentRequest->setPayload($payload);
+        (new \ReflectionProperty(PaymentRequest::class, 'hash'))->setValue($paymentRequest, Uuid::fromString(self::HASH));
         $this->paymentRequestProvider->method('provide')->willReturn($paymentRequest);
 
         return $paymentRequest;
