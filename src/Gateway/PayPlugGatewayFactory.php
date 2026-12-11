@@ -35,6 +35,8 @@ final class PayPlugGatewayFactory extends AbstractGatewayFactory
 
     public const DISPLAY_MODE_HOSTED_FIELDS = 'hosted_fields';
 
+    public const DISPLAY_MODE_REDIRECTED = 'redirected';
+
     /**
      * Derives the admin form radio's initial selection from persisted config.
      * Hosted Fields wins if both flags are somehow true, since only it carries the
@@ -50,6 +52,11 @@ final class PayPlugGatewayFactory extends AbstractGatewayFactory
         }
 
         return null;
+    }
+
+    public static function resolveExplicitDisplayMode(array $config): string
+    {
+        return self::resolveDisplayMode($config) ?? self::DISPLAY_MODE_REDIRECTED;
     }
 
     /**

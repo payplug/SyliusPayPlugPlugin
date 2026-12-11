@@ -18,6 +18,12 @@ parameters:
     # staging setups set PAYPLUG_HOSTED_FIELDS_SDK_URL to their own SDK URL.
     payplug.hosted_fields_sdk_url.default: 'https://js.dalenys.com/hosted-fields/v2.2.0/hosted-fields.min.js'
     payplug.hosted_fields_sdk_url: '%env(default:payplug.hosted_fields_sdk_url.default:PAYPLUG_HOSTED_FIELDS_SDK_URL)%'
+    # Integrated Payment library loaded by the checkout, and the secured domain its card frames are
+    # served from. An empty domain lets the library use the production one.
+    payplug.integrated_payment_sdk_url.default: 'https://cdn.payplug.com/js/integrated-payment/v1/index.js'
+    payplug.integrated_payment_sdk_url: '%env(default:payplug.integrated_payment_sdk_url.default:PAYPLUG_INTEGRATED_PAYMENT_SDK_URL)%'
+    payplug.integrated_payment_domain.default: ''
+    payplug.integrated_payment_domain: '%env(default:payplug.integrated_payment_domain.default:PAYPLUG_INTEGRATED_PAYMENT_DOMAIN)%'
 
 services:
     _defaults:
@@ -35,6 +41,8 @@ services:
             $unifiedApiBaseUrl: '%payplug.unified_api_base_url%'
             $unifiedApiVerifyTls: '%payplug.unified_api_verify_tls%'
             $hostedFieldsSdkUrl: '%payplug.hosted_fields_sdk_url%'
+            $integratedPaymentSdkUrl: '%payplug.integrated_payment_sdk_url%'
+            $integratedPaymentDomain: '%payplug.integrated_payment_domain%'
 
     # `security.csrf.token_manager` is only registered while CSRF protection is enabled, so it is
     # injected with `@?`: a hard reference would break container compilation for an application
