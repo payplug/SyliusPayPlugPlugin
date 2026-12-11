@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace PayPlug\SyliusPayPlugPlugin\Twig;
 
+use PayPlug\SyliusPayPlugPlugin\Scalapay\ScalapayProductWidget;
 use PayPlug\SyliusPayPlugPlugin\Scalapay\ScalapayWidget;
 use PayPlug\SyliusPayPlugPlugin\Scalapay\ScalapayWidgetResolver;
 use Sylius\Component\Core\Model\OrderInterface;
@@ -24,7 +25,7 @@ final class ScalapayWidgetRuntime implements RuntimeExtensionInterface
     ) {
     }
 
-    public function forProduct(?ProductVariantInterface $variant): ?ScalapayWidget
+    public function forProduct(?ProductVariantInterface $variant): ?ScalapayProductWidget
     {
         return $this->resolver->forProduct($variant);
     }

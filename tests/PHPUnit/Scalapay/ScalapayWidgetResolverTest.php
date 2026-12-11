@@ -7,6 +7,7 @@ namespace Tests\PayPlug\SyliusPayPlugPlugin\PHPUnit\Scalapay;
 use PayPlug\SyliusPayPlugPlugin\Gateway\ScalapayGatewayFactory;
 use PayPlug\SyliusPayPlugPlugin\Ppro\PproEligibilityChecker;
 use PayPlug\SyliusPayPlugPlugin\Repository\PaymentMethodRepositoryInterface;
+use PayPlug\SyliusPayPlugPlugin\Scalapay\ScalapayProductWidget;
 use PayPlug\SyliusPayPlugPlugin\Scalapay\ScalapayWidget;
 use PayPlug\SyliusPayPlugPlugin\Scalapay\ScalapayWidgetEnvironment;
 use PayPlug\SyliusPayPlugPlugin\Scalapay\ScalapayWidgetResolver;
@@ -29,6 +30,8 @@ use Sylius\Component\Currency\Model\Currency;
 use Sylius\Component\Locale\Context\LocaleContextInterface;
 use Sylius\Component\Order\Context\CartContextInterface;
 use Symfony\Component\Clock\MockClock;
+use Symfony\UX\StimulusBundle\Helper\StimulusHelper;
+use Symfony\UX\StimulusBundle\Twig\StimulusTwigExtension;
 use Twig\Environment;
 use Twig\Loader\FilesystemLoader;
 use Twig\TwigFunction;
@@ -40,6 +43,8 @@ final class ScalapayWidgetResolverTest extends TestCase
     private const PRODUCTION_PLATFORM = 'https://api.payplug.com';
 
     private const QA_PLATFORM = 'https://api-qa.payplug.com';
+
+    private const CONTROLLER = 'payplug--sylius-payplug-plugin--scalapay-product-widget';
 
     private PaymentMethodRepositoryInterface&MockObject $paymentMethodRepository;
 
@@ -92,14 +97,31 @@ final class ScalapayWidgetResolverTest extends TestCase
 
         $widget = $this->resolver->forProduct(new ProductVariant());
 
-        self::assertEquals(new ScalapayWidget(
-            'product',
-            'TESTTOKEN1',
-            '["[data-live-name-value=\"sylius_shop:product:summary\"] .fs-3"]',
-            'fr',
-            ',',
-            null,
+        self::assertEquals(new ScalapayProductWidget(
+            new ScalapayWidget(
+                'product',
+                'TESTTOKEN1',
+                '["[data-payplug-scalapay-no-amount-node]"]',
+                'fr',
+                ',',
+                null,
+            ),
+            12990,
+            500,
+            200000,
         ), $widget);
+    }
+
+    public function testEachVariantCarriesItsOwnUnitPrice(): void
+    {
+        $this->givenScalapay(self::config());
+        $small = new ProductVariant();
+        $large = new ProductVariant();
+        $this->pricesCalculator->method('calculate')
+            ->willReturnCallback(static fn (ProductVariant $variant): int => $variant === $small ? 120 : 4500);
+
+        self::assertSame(120, $this->resolver->forProduct($small)?->unitAmount);
+        self::assertSame(4500, $this->resolver->forProduct($large)?->unitAmount);
     }
 
     public function testTheVariantPriceIsCalculatedForTheCurrentChannel(): void
@@ -181,9 +203,12 @@ final class ScalapayWidgetResolverTest extends TestCase
     public function testNoWidgetWithoutAUsableMerchantToken(array $config): void
     {
         $this->givenScalapay($config);
+        $this->pricesCalculator->method('calculate')->willReturn(10000);
 
         self::assertNull($this->resolver->forCheckout($this->order(10000), $this->lastMethod));
+        self::assertNull($this->resolver->forProduct(new ProductVariant()));
         self::assertFalse($this->resolver->isScriptRequired('sylius_shop_checkout_select_payment'));
+        self::assertFalse($this->resolver->isScriptRequired('sylius_shop_product_show'));
     }
 
     /**
@@ -231,6 +256,15 @@ final class ScalapayWidgetResolverTest extends TestCase
         foreach (['sylius_shop_product_show', 'sylius_shop_cart_summary', 'sylius_shop_checkout_select_payment'] as $route) {
             self::assertFalse($this->resolver->isScriptRequired($route), $route);
         }
+    }
+
+    public function testNoProductWidgetWhenTheProductPageIsTurnedOff(): void
+    {
+        $this->givenScalapay(self::config(['scalapay_widget' => ['product' => ['enabled' => false]]]));
+        $this->pricesCalculator->method('calculate')->willReturn(10000);
+
+        self::assertNull($this->resolver->forProduct(new ProductVariant()));
+        self::assertFalse($this->resolver->isScriptRequired('sylius_shop_product_show'));
     }
 
     public function testNoWidgetOnAPageTurnedOffInTheSettings(): void
@@ -298,26 +332,195 @@ final class ScalapayWidgetResolverTest extends TestCase
     }
 
     /**
-     * @dataProvider amountsAroundTheRange
+     * Below the minimum the widget is still rendered: the quantity can bring the total into the range.
+     * Above the maximum no quantity can.
+     *
+     * @dataProvider unitPricesAroundTheRange
      */
-    public function testProductWidgetFollowsTheEffectiveAmountRange(int $amount, bool $shown): void
+    public function testProductWidgetIsRenderedForAnyUnitPriceUpToTheMaximum(int $unitAmount, bool $rendered): void
     {
         $this->givenScalapay(self::config([], ['configured_amount' => ['min' => 1000, 'max' => 150000]]));
-        $this->pricesCalculator->method('calculate')->willReturn($amount);
+        $this->pricesCalculator->method('calculate')->willReturn($unitAmount);
 
-        self::assertSame($shown, null !== $this->resolver->forProduct(new ProductVariant()));
+        $productWidget = $this->resolver->forProduct(new ProductVariant());
+
+        self::assertSame($rendered, null !== $productWidget);
+        if ($rendered) {
+            self::assertSame([$unitAmount, 1000, 150000], [$productWidget?->unitAmount, $productWidget?->minAmount, $productWidget?->maxAmount]);
+        }
     }
 
     /**
      * @return iterable<string, array{0: int, 1: bool}>
      */
-    public static function amountsAroundTheRange(): iterable
+    public static function unitPricesAroundTheRange(): iterable
     {
-        yield 'zero' => [0, false];
-        yield 'one cent below the merchant minimum' => [999, false];
+        yield 'zero' => [0, true];
+        yield 'one cent below the merchant minimum' => [999, true];
         yield 'merchant minimum' => [1000, true];
         yield 'merchant maximum' => [150000, true];
         yield 'one cent above the merchant maximum' => [150001, false];
+    }
+
+    public function testProductWidgetWithoutMaximumIsRenderedForAnyUnitPrice(): void
+    {
+        $this->givenScalapay(self::config([], ['default_amount' => ['min' => 500, 'max' => null]]));
+        $this->pricesCalculator->method('calculate')->willReturn(99999999);
+
+        $productWidget = $this->resolver->forProduct(new ProductVariant());
+
+        self::assertSame(500, $productWidget?->minAmount);
+        self::assertNull($productWidget?->maxAmount);
+    }
+
+    /**
+     * @dataProvider blocksShownForNoAmount
+     *
+     * @param array<string, mixed> $blockOverrides
+     */
+    public function testNoProductWidgetWhenScalapayIsShownForNoAmount(array $blockOverrides): void
+    {
+        $this->givenScalapay(self::config([], $blockOverrides));
+        $this->pricesCalculator->method('calculate')->willReturn(10000);
+
+        self::assertNull($this->resolver->forProduct(new ProductVariant()));
+    }
+
+    /**
+     * @return iterable<string, array{0: array<string, mixed>}>
+     */
+    public static function blocksShownForNoAmount(): iterable
+    {
+        yield 'PayPlug reports Scalapay as not enabled' => [['enabled' => false]];
+        yield 'PayPlug limits never captured' => [['refreshed_at' => null]];
+        yield 'empty effective range' => [['configured_amount' => ['min' => 300000, 'max' => null]]];
+        yield 'no country left' => [['configured_countries' => []]];
+    }
+
+    /**
+     * The quantity picked on the page can bring the total into the range: the widget is rendered
+     * with the range, and the browser decides from unit price x quantity.
+     */
+    public function testProductWidgetIsRenderedWhenTheUnitPriceIsBelowTheMinimum(): void
+    {
+        $this->givenScalapay(self::config([], ['configured_amount' => ['min' => 5000, 'max' => 150000]]));
+        $this->pricesCalculator->method('calculate')->willReturn(3000);
+
+        $productWidget = $this->resolver->forProduct(new ProductVariant());
+
+        self::assertNotNull($productWidget);
+        self::assertSame(3000, $productWidget->unitAmount);
+        self::assertSame(5000, $productWidget->minAmount);
+        self::assertSame(150000, $productWidget->maxAmount);
+    }
+
+    /**
+     * @dataProvider storedProductSelectorsIgnored
+     */
+    public function testProductWidgetDoesNotDependOnAStoredProductSelector(mixed $productSettings): void
+    {
+        $this->givenScalapay(self::config(['scalapay_widget' => ['product' => $productSettings]]));
+        $this->pricesCalculator->method('calculate')->willReturn(12990);
+
+        self::assertNotNull($this->resolver->forProduct(new ProductVariant()));
+        self::assertTrue($this->resolver->isScriptRequired('sylius_shop_product_show'));
+    }
+
+    /**
+     * @return iterable<string, array{0: array<string, mixed>}>
+     */
+    public static function storedProductSelectorsIgnored(): iterable
+    {
+        yield 'no selector stored' => [['enabled' => true]];
+        yield 'invalid selector' => [['enabled' => true, 'amount_selector' => '"><script>']];
+        yield 'blank selector' => [['enabled' => true, 'amount_selector' => '   ']];
+    }
+
+    public function testCartAndCheckoutStillNeedTheirSelector(): void
+    {
+        $this->givenScalapay(self::config(['scalapay_widget' => [
+            'cart' => ['enabled' => true],
+            'checkout' => ['enabled' => true, 'amount_selector' => '   '],
+        ]]));
+        $this->cartContext->method('getCart')->willReturn($this->order(10000));
+
+        self::assertNull($this->resolver->forCart());
+        self::assertNull($this->resolver->forCheckout($this->order(10000), $this->lastMethod));
+        self::assertFalse($this->resolver->isScriptRequired('sylius_shop_cart_summary'));
+        self::assertFalse($this->resolver->isScriptRequired('sylius_shop_checkout_select_payment'));
+    }
+
+    public function testProductWidgetIsRenderedHiddenInsideTheQuantityController(): void
+    {
+        $this->givenScalapay(self::config([], ['configured_amount' => ['min' => 5000, 'max' => 150000]]));
+        $this->pricesCalculator->method('calculate')->willReturn(3000);
+
+        $wrapper = $this->renderedProductWidget($this->resolver)->getElementsByTagName('div')->item(0);
+        $widget = $wrapper?->getElementsByTagName('scalapay-widget')->item(0);
+
+        self::assertNotNull($widget);
+        self::assertSame(self::CONTROLLER, $wrapper->getAttribute('data-controller'));
+        self::assertSame('3000', $wrapper->getAttribute('data-' . self::CONTROLLER . '-unit-amount-value'));
+        self::assertSame('5000', $wrapper->getAttribute('data-' . self::CONTROLLER . '-min-amount-value'));
+        self::assertSame('150000', $wrapper->getAttribute('data-' . self::CONTROLLER . '-max-amount-value'));
+        self::assertSame('display:none', $widget->getAttribute('style'));
+        self::assertFalse($widget->hasAttribute('amount'));
+        self::assertSame('["' . ScalapayWidgetResolver::PRODUCT_AMOUNT_SELECTOR . '"]', $widget->getAttribute('amount-selectors'));
+    }
+
+    public function testUnboundedSideOfTheRangeIsLeftOutOfTheProductWidget(): void
+    {
+        $this->givenScalapay(self::config([], ['default_amount' => ['min' => 500, 'max' => null]]));
+        $this->pricesCalculator->method('calculate')->willReturn(3000);
+
+        $wrapper = $this->renderedProductWidget($this->resolver)->getElementsByTagName('div')->item(0);
+
+        self::assertSame('500', $wrapper?->getAttribute('data-' . self::CONTROLLER . '-min-amount-value'));
+        self::assertFalse($wrapper->hasAttribute('data-' . self::CONTROLLER . '-max-amount-value'));
+    }
+
+    public function testNothingIsRenderedOnTheProductPageWithoutAWidget(): void
+    {
+        $this->givenScalapay(self::config([], ['configured_amount' => ['min' => 1000, 'max' => 150000]]));
+        $this->pricesCalculator->method('calculate')->willReturn(150001);
+
+        self::assertSame('', trim($this->renderProductWidget($this->resolver)));
+    }
+
+    /**
+     * @dataProvider sharedWidgetMarkups
+     */
+    public function testCartAndCheckoutWidgetMarkupIsShownAsIs(
+        ?string $separator,
+        ?string $environment,
+        string $expected,
+    ): void {
+        $widget = new ScalapayWidget('cart', 'TESTTOKEN1', '["#total > .h5"]', 'fr', $separator, $environment);
+
+        self::assertSame($expected, $this->twig()->render('@PayPlugSyliusPayPlugPlugin/shop/scalapay/widget.html.twig', ['widget' => $widget]));
+    }
+
+    /**
+     * @return iterable<string, array{0: string|null, 1: string|null, 2: string}>
+     */
+    public static function sharedWidgetMarkups(): iterable
+    {
+        yield 'every attribute' => [',', 'integration', <<<'HTML'
+            <scalapay-widget
+                type="cart"
+                merchant-token="TESTTOKEN1"
+                amount-selectors="[&quot;#total &gt; .h5&quot;]"
+                locale="fr" amount-separator="," environment="integration"></scalapay-widget>
+
+            HTML];
+        yield 'optional attributes left out' => [null, null, <<<'HTML'
+            <scalapay-widget
+                type="cart"
+                merchant-token="TESTTOKEN1"
+                amount-selectors="[&quot;#total &gt; .h5&quot;]"
+                locale="fr"></scalapay-widget>
+
+            HTML];
     }
 
     public function testCartWidgetIsHiddenForABillingCountryScalapayDoesNotServe(): void
@@ -449,23 +652,7 @@ final class ScalapayWidgetResolverTest extends TestCase
      */
     private function renderedProductWidgetAttributes(ScalapayWidgetResolver $resolver): array
     {
-        $loader = new FilesystemLoader();
-        $loader->addPath(__DIR__ . '/../../../templates', 'PayPlugSyliusPayPlugPlugin');
-        $twig = new Environment($loader, ['strict_variables' => true]);
-        $twig->addFunction(new TwigFunction('payplug_scalapay_product_widget', static fn (): ?ScalapayWidget => $resolver->forProduct(new ProductVariant())));
-
-        $html = $twig->render(
-            '@PayPlugSyliusPayPlugPlugin/shop/scalapay/product/widget.html.twig',
-            ['hookable_metadata' => ['context' => ['variant' => 'variant-1']]],
-        );
-
-        $document = new \DOMDocument();
-        $previous = libxml_use_internal_errors(true);
-        $document->loadHTML('<!DOCTYPE html><html><body>' . $html . '</body></html>');
-        libxml_clear_errors();
-        libxml_use_internal_errors($previous);
-
-        $element = $document->getElementsByTagName('scalapay-widget')->item(0);
+        $element = $this->renderedProductWidget($resolver)->getElementsByTagName('scalapay-widget')->item(0);
         self::assertNotNull($element);
 
         $attributes = [];
@@ -474,6 +661,38 @@ final class ScalapayWidgetResolverTest extends TestCase
         }
 
         return $attributes;
+    }
+
+    private function renderedProductWidget(ScalapayWidgetResolver $resolver): \DOMDocument
+    {
+        $document = new \DOMDocument();
+        $previous = libxml_use_internal_errors(true);
+        $document->loadHTML('<!DOCTYPE html><html><body>' . $this->renderProductWidget($resolver) . '</body></html>');
+        libxml_clear_errors();
+        libxml_use_internal_errors($previous);
+
+        return $document;
+    }
+
+    private function renderProductWidget(ScalapayWidgetResolver $resolver): string
+    {
+        $twig = $this->twig();
+        $twig->addFunction(new TwigFunction('payplug_scalapay_product_widget', static fn (): ?ScalapayProductWidget => $resolver->forProduct(new ProductVariant())));
+
+        return $twig->render(
+            '@PayPlugSyliusPayPlugPlugin/shop/scalapay/product/widget.html.twig',
+            ['hookable_metadata' => ['context' => ['variant' => 'variant-1']]],
+        );
+    }
+
+    private function twig(): Environment
+    {
+        $loader = new FilesystemLoader();
+        $loader->addPath(__DIR__ . '/../../../templates', 'PayPlugSyliusPayPlugPlugin');
+        $twig = new Environment($loader, ['strict_variables' => true]);
+        $twig->addExtension(new StimulusTwigExtension(new StimulusHelper($twig)));
+
+        return $twig;
     }
 
     /**
@@ -519,7 +738,9 @@ final class ScalapayWidgetResolverTest extends TestCase
         // on, except the ones the test sets itself.
         $widget = \is_array($overrides['scalapay_widget'] ?? null) ? $overrides['scalapay_widget'] : [];
         foreach (ScalapayWidgetSettings::PAGES as $page) {
-            $widget[$page] ??= ['enabled' => true, 'amount_selector' => ScalapayWidgetSettings::DEFAULT_AMOUNT_SELECTORS[$page]];
+            $widget[$page] ??= isset(ScalapayWidgetSettings::DEFAULT_AMOUNT_SELECTORS[$page])
+                ? ['enabled' => true, 'amount_selector' => ScalapayWidgetSettings::DEFAULT_AMOUNT_SELECTORS[$page]]
+                : ['enabled' => true];
         }
         $overrides['scalapay_widget'] = $widget;
 

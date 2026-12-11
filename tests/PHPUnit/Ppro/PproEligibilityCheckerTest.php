@@ -132,6 +132,73 @@ final class PproEligibilityCheckerTest extends TestCase
         self::assertNull($this->checker->isEligible($paymentMethod, 1000, 'EUR', 'BE'));
     }
 
+    public function testAmountRangeIsTheMerchantRangeWithinThePayPlugLimits(): void
+    {
+        $paymentMethod = $this->paymentMethod(['payment_method' => $this->block([
+            'default_amount' => ['min' => 500, 'max' => 200000],
+            'configured_amount' => ['min' => 5000, 'max' => 300000],
+        ])]);
+
+        self::assertSame(['min' => 5000, 'max' => 200000], $this->checker->amountRange($paymentMethod));
+    }
+
+    public function testAmountRangeSideWithoutLimitIsUnbounded(): void
+    {
+        $paymentMethod = $this->paymentMethod(['payment_method' => $this->block([
+            'default_amount' => ['min' => 500, 'max' => null],
+            'configured_amount' => ['min' => null, 'max' => null],
+        ])]);
+
+        self::assertSame(['min' => 500, 'max' => null], $this->checker->amountRange($paymentMethod));
+    }
+
+    public function testNoAmountRangeWithoutUsableStoredLimits(): void
+    {
+        self::assertNull($this->checker->amountRange($this->paymentMethod([])));
+        self::assertNull($this->checker->amountRange(new PaymentMethod()));
+        self::assertNull($this->checker->amountRange($this->paymentMethod(['payment_method' => [
+            'configured_amount' => ['min' => 1000, 'max' => 5000],
+        ]])));
+        self::assertNull($this->checker->amountRange($this->paymentMethod(['live' => true, 'payment_method' => $this->block(['live' => false])])));
+    }
+
+    public function testNoAmountRangeForAMalformedBlock(): void
+    {
+        $this->logger->expects(self::once())->method('warning');
+
+        self::assertNull($this->checker->amountRange($this->paymentMethod(['payment_method' => ['default_amount' => ['min' => 'abc']]])));
+    }
+
+    /**
+     * @dataProvider blocksShownForNoAmount
+     *
+     * @param array<string, mixed> $overrides
+     */
+    public function testNoAmountRangeWhenTheMethodIsShownForNoAmount(array $overrides): void
+    {
+        self::assertNull($this->checker->amountRange($this->paymentMethod(['payment_method' => $this->block($overrides)])));
+    }
+
+    /**
+     * @return iterable<string, array{0: array<string, mixed>}>
+     */
+    public static function blocksShownForNoAmount(): iterable
+    {
+        yield 'recent disabled flag' => [['enabled' => false, 'refreshed_at' => '2026-10-19T09:00:00+00:00']];
+        yield 'empty effective range' => [['default_amount' => ['min' => 30, 'max' => 1000], 'configured_amount' => ['min' => 5000, 'max' => 9000]]];
+        yield 'no country left' => [['configured_countries' => []]];
+    }
+
+    public function testStaleDisabledFlagKeepsTheAmountRange(): void
+    {
+        $paymentMethod = $this->paymentMethod(['payment_method' => $this->block([
+            'enabled' => false,
+            'refreshed_at' => '2026-10-19T08:59:59+00:00',
+        ])]);
+
+        self::assertSame(['min' => 30, 'max' => 2000000], $this->checker->amountRange($paymentMethod));
+    }
+
     public function testMerchantSettingsAllowEverythingWhenNoneAreStored(): void
     {
         self::assertTrue($this->checker->isAllowedByMerchantSettings($this->paymentMethod([]), 1, 'US'));

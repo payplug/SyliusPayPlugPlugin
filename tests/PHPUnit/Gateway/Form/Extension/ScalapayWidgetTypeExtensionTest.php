@@ -61,7 +61,7 @@ final class ScalapayWidgetTypeExtensionTest extends TypeTestCase
         self::assertSame([ScalapayGatewayConfigurationType::class], [...ScalapayWidgetTypeExtension::getExtendedTypes()]);
     }
 
-    public function testAddsACheckboxAndASelectorFieldPerPage(): void
+    public function testAddsACheckboxPerPage(): void
     {
         $form = $this->factory->create(ScalapayGatewayConfigurationType::class, self::CONNECTED);
 
@@ -69,11 +69,28 @@ final class ScalapayWidgetTypeExtensionTest extends TypeTestCase
             $enabled = $form->get('scalapay_widget_' . $page)->getConfig();
             self::assertInstanceOf(CheckboxType::class, $enabled->getType()->getInnerType());
             self::assertSame(sprintf('[scalapay_widget][%s][enabled]', $page), (string) $enabled->getPropertyPath());
+        }
+    }
 
+    public function testAddsASelectorFieldToTheCartAndCheckoutPages(): void
+    {
+        $form = $this->factory->create(ScalapayGatewayConfigurationType::class, self::CONNECTED);
+
+        foreach (['cart', 'checkout'] as $page) {
             $selector = $form->get('scalapay_widget_' . $page . '_amount_selector')->getConfig();
             self::assertInstanceOf(TextType::class, $selector->getType()->getInnerType());
             self::assertSame(sprintf('[scalapay_widget][%s][amount_selector]', $page), (string) $selector->getPropertyPath());
         }
+    }
+
+    /**
+     * The product page amount is unit price x quantity, set by the browser.
+     */
+    public function testTheProductPageHasNoSelectorField(): void
+    {
+        $form = $this->factory->create(ScalapayGatewayConfigurationType::class, self::CONNECTED);
+
+        self::assertFalse($form->has('scalapay_widget_product_amount_selector'));
     }
 
     public function testEveryPageIsUncheckedWithItsDefaultSelectorWhenNothingIsStored(): void
@@ -82,7 +99,9 @@ final class ScalapayWidgetTypeExtensionTest extends TypeTestCase
 
         foreach (ScalapayWidgetSettings::PAGES as $page) {
             self::assertFalse($view['scalapay_widget_' . $page]->vars['checked'], $page);
-            self::assertSame(ScalapayWidgetSettings::DEFAULT_AMOUNT_SELECTORS[$page], $view['scalapay_widget_' . $page . '_amount_selector']->vars['value']);
+        }
+        foreach (ScalapayWidgetSettings::DEFAULT_AMOUNT_SELECTORS as $page => $selector) {
+            self::assertSame($selector, $view['scalapay_widget_' . $page . '_amount_selector']->vars['value']);
         }
     }
 
@@ -96,14 +115,16 @@ final class ScalapayWidgetTypeExtensionTest extends TypeTestCase
     public function testStoredSettingsAreShown(): void
     {
         $form = $this->factory->create(ScalapayGatewayConfigurationType::class, self::CONNECTED + ['scalapay_widget' => [
-            'product' => ['enabled' => true, 'amount_selector' => '#my-price'],
+            'product' => ['enabled' => true],
+            'cart' => ['enabled' => true, 'amount_selector' => '#my-total'],
         ]]);
 
         $view = $form->createView();
 
         self::assertTrue($view['scalapay_widget_product']->vars['checked']);
-        self::assertSame('#my-price', $view['scalapay_widget_product_amount_selector']->vars['value']);
-        self::assertFalse($view['scalapay_widget_cart']->vars['checked']);
+        self::assertTrue($view['scalapay_widget_cart']->vars['checked']);
+        self::assertSame('#my-total', $view['scalapay_widget_cart_amount_selector']->vars['value']);
+        self::assertFalse($view['scalapay_widget_checkout']->vars['checked']);
     }
 
     public function testSubmittedSettingsAreStoredBesideTheUntouchedPayPlugBlock(): void
@@ -119,7 +140,7 @@ final class ScalapayWidgetTypeExtensionTest extends TypeTestCase
         self::assertTrue($form->isValid());
         $data = $form->getData();
         self::assertSame([
-            'product' => ['enabled' => true, 'amount_selector' => '#price'],
+            'product' => ['enabled' => true],
             'cart' => ['enabled' => false, 'amount_selector' => null],
             'checkout' => ['enabled' => true, 'amount_selector' => '#order-total'],
         ], $data['scalapay_widget']);
@@ -131,10 +152,35 @@ final class ScalapayWidgetTypeExtensionTest extends TypeTestCase
     {
         $form = $this->factory->create(ScalapayGatewayConfigurationType::class, self::CONNECTED);
 
-        $form->submit($this->submitted(['scalapay_widget_product_amount_selector' => '"><script>alert(1)</script>']));
+        $form->submit($this->submitted(['scalapay_widget_checkout_amount_selector' => '"><script>alert(1)</script>']));
 
         self::assertFalse($form->isValid());
-        self::assertSame(['payplug_sylius_payplug_plugin.scalapay_widget.invalid_amount_selector'], $this->errors($form->get('scalapay_widget_product_amount_selector')));
+        self::assertSame(['payplug_sylius_payplug_plugin.scalapay_widget.invalid_amount_selector'], $this->errors($form->get('scalapay_widget_checkout_amount_selector')));
+    }
+
+    /**
+     * @dataProvider storedProductSelectors
+     */
+    public function testAProductSelectorStillStoredIsKeptAsIsAndNotValidated(string $storedSelector): void
+    {
+        $form = $this->factory->create(ScalapayGatewayConfigurationType::class, self::CONNECTED + ['scalapay_widget' => [
+            'product' => ['enabled' => true, 'amount_selector' => $storedSelector],
+        ]]);
+
+        $form->submit($this->submitted([]));
+
+        self::assertTrue($form->isValid());
+        self::assertSame(['enabled' => true, 'amount_selector' => $storedSelector], $form->getData()['scalapay_widget']['product']);
+    }
+
+    /**
+     * @return iterable<string, array{0: string}>
+     */
+    public static function storedProductSelectors(): iterable
+    {
+        yield 'valid' => ['#my-price'];
+        yield 'invalid' => ['"><script>'];
+        yield 'blank' => [''];
     }
 
     public function testAnInvalidSelectorIsRefusedEvenOnADisabledPage(): void
@@ -167,7 +213,6 @@ final class ScalapayWidgetTypeExtensionTest extends TypeTestCase
             'live' => '1',
             'ppro_countries' => ['FR', 'IT'],
             'scalapay_widget_product' => '1',
-            'scalapay_widget_product_amount_selector' => '#price',
             'scalapay_widget_cart' => '1',
             'scalapay_widget_cart_amount_selector' => '#total',
             'scalapay_widget_checkout' => '1',

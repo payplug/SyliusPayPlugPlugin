@@ -35,6 +35,12 @@ final class ScalapayWidgetResolver
         'sylius_shop_checkout_select_payment' => ScalapayWidgetSettings::PAGE_CHECKOUT,
     ];
 
+    /**
+     * Matches no node: the widget reads its `amount` attribute only when its selectors find
+     * nothing, and on the product page the browser sets that attribute from unit price x quantity.
+     */
+    public const PRODUCT_AMOUNT_SELECTOR = '[data-payplug-scalapay-no-amount-node]';
+
     private const DEFAULT_LOCALE = 'en';
 
     private const CURRENCY = 'EUR';
@@ -51,17 +57,28 @@ final class ScalapayWidgetResolver
     ) {
     }
 
-    public function forProduct(?ProductVariantInterface $variant): ?ScalapayWidget
+    /**
+     * Rendered whatever the unit price compared with the minimum: the quantity picked on the page
+     * can bring the total into the range, and the browser shows the widget from unit price x
+     * quantity. Never rendered when the unit price is above the maximum.
+     */
+    public function forProduct(?ProductVariantInterface $variant): ?ScalapayProductWidget
     {
         $channel = $this->channelContext->getChannel();
+        $found = $this->findWidget(ScalapayWidgetSettings::PAGE_PRODUCT);
 
-        if (null === $variant || !$channel instanceof ChannelInterface) {
+        if (null === $variant || !$channel instanceof ChannelInterface || null === $found) {
             return null;
         }
 
-        $amount = $this->pricesCalculator->calculate($variant, ['channel' => $channel]);
+        $range = $this->eligibilityChecker->amountRange($found[0]);
+        $unitAmount = $this->pricesCalculator->calculate($variant, ['channel' => $channel]);
 
-        return $this->resolve(ScalapayWidgetSettings::PAGE_PRODUCT, $amount, self::CURRENCY, null, null);
+        if (null === $range || (null !== $range['max'] && $unitAmount > $range['max'])) {
+            return null;
+        }
+
+        return new ScalapayProductWidget($found[1], $unitAmount, $range['min'], $range['max']);
     }
 
     public function forCart(): ?ScalapayWidget
@@ -146,7 +163,7 @@ final class ScalapayWidgetResolver
 
         $paymentMethod = $this->scalapayMethod($shownMethod, $channel);
         $config = $paymentMethod?->getGatewayConfig()?->getConfig() ?? [];
-        $amountSelector = ScalapayWidgetSettings::amountSelector($config, $page);
+        $amountSelector = self::amountSelector($config, $page);
         $merchantToken = $this->merchantToken($config);
 
         if (null === $paymentMethod || null === $amountSelector || null === $merchantToken) {
@@ -163,6 +180,20 @@ final class ScalapayWidgetResolver
             $this->amountSeparator($localeCode),
             $this->environment->attribute(),
         )];
+    }
+
+    /**
+     * @param array<array-key, mixed> $config
+     *
+     * @return string|null null when the widget is off on $page or its stored selector is not usable
+     */
+    private static function amountSelector(array $config, string $page): ?string
+    {
+        if (ScalapayWidgetSettings::PAGE_PRODUCT !== $page) {
+            return ScalapayWidgetSettings::amountSelector($config, $page);
+        }
+
+        return ScalapayWidgetSettings::isEnabled($config, $page) ? self::PRODUCT_AMOUNT_SELECTOR : null;
     }
 
     /**

@@ -46,9 +46,20 @@ final class PproEligibilityChecker
             return null;
         }
 
-        $trustDisabledFlag = $config->isRefreshedSince($this->clock->now()->modify(self::DISABLED_FLAG_TTL));
+        return $config->isEligible($amount, $billingCountryCode, $this->trustsDisabledFlag($config));
+    }
 
-        return $config->isEligible($amount, $billingCountryCode, $trustDisabledFlag);
+    /**
+     * The range {@see isEligible()} compares the amount with, in EUR cents.
+     *
+     * @return array{min: int|null, max: int|null}|null null when no PayPlug limits are stored for the
+     *                                                   method or when it is shown for no amount
+     */
+    public function amountRange(PaymentMethodInterface $paymentMethod): ?array
+    {
+        $config = $this->readStoredConfig($paymentMethod);
+
+        return null === $config ? null : $config->amountRange($this->trustsDisabledFlag($config));
     }
 
     /**
@@ -64,6 +75,11 @@ final class PproEligibilityChecker
         $settings = PproMerchantSettings::readMerchantOnly($gatewayConfig?->getFactoryName(), $gatewayConfig?->getConfig() ?? []);
 
         return null === $settings || $settings->isEligible($amount, $billingCountryCode);
+    }
+
+    private function trustsDisabledFlag(PproConfig $config): bool
+    {
+        return $config->isRefreshedSince($this->clock->now()->modify(self::DISABLED_FLAG_TTL));
     }
 
     /**

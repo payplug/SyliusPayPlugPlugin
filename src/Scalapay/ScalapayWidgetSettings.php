@@ -8,7 +8,8 @@ namespace PayPlug\SyliusPayPlugPlugin\Scalapay;
  * Per-page settings of the Scalapay widget, stored in the Scalapay gateway config under
  * `scalapay_widget`, outside the `payment_method` block that each refresh from PayPlug rewrites.
  * A page with no stored settings does not show the widget (the merchant turns it on), with the selector that
- * matches the Sylius 2 default shop theme ready to be used once it is turned on.
+ * matches the Sylius 2 default shop theme ready to be used once it is turned on. The product page has no
+ * selector: its amount is unit price x quantity, set by the browser.
  */
 final class ScalapayWidgetSettings
 {
@@ -22,8 +23,8 @@ final class ScalapayWidgetSettings
 
     public const PAGES = [self::PAGE_PRODUCT, self::PAGE_CART, self::PAGE_CHECKOUT];
 
+    /** Pages whose widget reads the amount from the page, with the selector of the default theme. */
     public const DEFAULT_AMOUNT_SELECTORS = [
-        self::PAGE_PRODUCT => '[data-live-name-value="sylius_shop:product:summary"] .fs-3',
         self::PAGE_CART => '[data-live-name-value="sylius_shop:cart:summary"] .h5.text-end',
         self::PAGE_CHECKOUT => '#sylius-shop-checkout-summary-order-total',
     ];
@@ -42,9 +43,13 @@ final class ScalapayWidgetSettings
         $stored = \is_array($config[self::CONFIG_KEY] ?? null) ? $config[self::CONFIG_KEY] : [];
 
         foreach (self::PAGES as $page) {
-            if (!\is_array($stored[$page] ?? null)) {
-                $stored[$page] = ['enabled' => false, 'amount_selector' => self::DEFAULT_AMOUNT_SELECTORS[$page]];
+            if (\is_array($stored[$page] ?? null)) {
+                continue;
             }
+
+            $stored[$page] = isset(self::DEFAULT_AMOUNT_SELECTORS[$page])
+                ? ['enabled' => false, 'amount_selector' => self::DEFAULT_AMOUNT_SELECTORS[$page]]
+                : ['enabled' => false];
         }
 
         $config[self::CONFIG_KEY] = $stored;
@@ -63,11 +68,12 @@ final class ScalapayWidgetSettings
     /**
      * @param array<array-key, mixed> $config the whole gateway config
      *
-     * @return string|null null when the widget is off on that page or its stored selector is not usable
+     * @return string|null null when the widget is off on that page, the page has no selector or its
+     *                     stored selector is not usable
      */
     public static function amountSelector(array $config, string $page): ?string
     {
-        if (!self::isEnabled($config, $page)) {
+        if (!isset(self::DEFAULT_AMOUNT_SELECTORS[$page]) || !self::isEnabled($config, $page)) {
             return null;
         }
 

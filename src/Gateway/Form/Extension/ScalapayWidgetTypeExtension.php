@@ -18,8 +18,8 @@ use Symfony\Contracts\Translation\TranslatorInterface;
 
 /**
  * Where the Scalapay widget is shown (product page, cart, checkout) and the CSS selector of the
- * amount it reads on each of these pages. The fields write into the `scalapay_widget` block of
- * the gateway config through nested property paths.
+ * amount it reads on the cart and checkout pages. The fields write into the `scalapay_widget` block
+ * of the gateway config through nested property paths.
  */
 final class ScalapayWidgetTypeExtension extends AbstractTypeExtension
 {
@@ -34,20 +34,21 @@ final class ScalapayWidgetTypeExtension extends AbstractTypeExtension
     public function buildForm(FormBuilderInterface $builder, array $options): void
     {
         foreach (ScalapayWidgetSettings::PAGES as $page) {
-            $builder
-                ->add(self::enabledField($page), CheckboxType::class, [
-                    'label' => 'payplug_sylius_payplug_plugin.ui.scalapay_widget.' . $page,
-                    'required' => false,
-                    'property_path' => sprintf('[%s][%s][enabled]', ScalapayWidgetSettings::CONFIG_KEY, $page),
-                ])
-                ->add(self::amountSelectorField($page), TextType::class, [
-                    'label' => 'payplug_sylius_payplug_plugin.ui.scalapay_widget.amount_selector',
-                    'help' => 'payplug_sylius_payplug_plugin.ui.scalapay_widget.amount_selector_help',
-                    'help_translation_parameters' => ['%default%' => ScalapayWidgetSettings::DEFAULT_AMOUNT_SELECTORS[$page]],
-                    'required' => false,
-                    'property_path' => sprintf('[%s][%s][amount_selector]', ScalapayWidgetSettings::CONFIG_KEY, $page),
-                ])
-            ;
+            $builder->add(self::enabledField($page), CheckboxType::class, [
+                'label' => 'payplug_sylius_payplug_plugin.ui.scalapay_widget.' . $page,
+                'required' => false,
+                'property_path' => sprintf('[%s][%s][enabled]', ScalapayWidgetSettings::CONFIG_KEY, $page),
+            ]);
+        }
+
+        foreach (ScalapayWidgetSettings::DEFAULT_AMOUNT_SELECTORS as $page => $defaultSelector) {
+            $builder->add(self::amountSelectorField($page), TextType::class, [
+                'label' => 'payplug_sylius_payplug_plugin.ui.scalapay_widget.amount_selector',
+                'help' => 'payplug_sylius_payplug_plugin.ui.scalapay_widget.amount_selector_help',
+                'help_translation_parameters' => ['%default%' => $defaultSelector],
+                'required' => false,
+                'property_path' => sprintf('[%s][%s][amount_selector]', ScalapayWidgetSettings::CONFIG_KEY, $page),
+            ]);
         }
 
         $builder->addEventListener(FormEvents::PRE_SET_DATA, static function (FormEvent $event): void {
@@ -56,7 +57,7 @@ final class ScalapayWidgetTypeExtension extends AbstractTypeExtension
         });
 
         $builder->addEventListener(FormEvents::POST_SUBMIT, function (FormEvent $event): void {
-            foreach (ScalapayWidgetSettings::PAGES as $page) {
+            foreach (array_keys(ScalapayWidgetSettings::DEFAULT_AMOUNT_SELECTORS) as $page) {
                 $this->validateAmountSelector($event->getForm(), $page);
             }
         });

@@ -135,6 +135,7 @@ payplug_sylius_payplug_plugin:
             checkout: Mostra al pagamento, nel metodo di pagamento Scalapay
             amount_selector: Selettore CSS dell'importo
             amount_selector_help: "Il widget legge l'importo nell'elemento corrispondente a questo selettore. Valore predefinito per il tema predefinito di Sylius 2: %default%. Adattalo se il tuo tema mostra il prezzo in un altro elemento."
+            product_amount_calculated: "L'importo viene calcolato automaticamente a partire dal prezzo e dalla quantità: nessuna impostazione necessaria."
             no_merchant_token: Il widget viene mostrato non appena PayPlug fornisce il token commerciante Scalapay del tuo account. Viene caricato insieme ai limiti del metodo di pagamento.
         integrated_payment:
             card_holder.title: 'Titolare della carta'

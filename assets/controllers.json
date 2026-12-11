@@ -45,6 +45,10 @@
             "ppro-eligibility": {
                 "enabled": true,
                 "fetch": "lazy"
+            },
+            "scalapay-product-widget": {
+                "enabled": true,
+                "fetch": "lazy"
             }
         }
     },
