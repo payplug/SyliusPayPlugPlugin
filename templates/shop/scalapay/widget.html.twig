@@ -5,4 +5,5 @@
     locale="{{ widget.locale }}"
     {%- if widget.amountSeparator is not null %} amount-separator="{{ widget.amountSeparator }}"{% endif %}
     {%- if widget.environment is not null %} environment="{{ widget.environment }}"{% endif %}
+    {%- if hidden|default(false) %} style="display:none"{% endif %}
 ></scalapay-widget>

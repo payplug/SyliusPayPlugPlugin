@@ -11,7 +11,7 @@
     "dist"
   ],
   "scripts": {
-    "test": "node --test admin/controllers/*.test.js"
+    "test": "node --test admin/controllers/*.test.js shop/controllers/*.test.js"
   },
   "symfony": {
     "controllers": {
@@ -72,6 +72,12 @@
       },
       "ppro-eligibility": {
         "main": "admin/controllers/ppro-eligibility_controller.js",
+        "webpackMode": "lazy",
+        "fetch": "lazy",
+        "enabled": true
+      },
+      "scalapay-product-widget": {
+        "main": "shop/controllers/scalapay-product-widget_controller.js",
         "webpackMode": "lazy",
         "fetch": "lazy",
         "enabled": true

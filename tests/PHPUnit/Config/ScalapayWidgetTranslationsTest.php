@@ -20,6 +20,7 @@ final class ScalapayWidgetTranslationsTest extends TestCase
             'ui.scalapay_widget.checkout',
             'ui.scalapay_widget.amount_selector',
             'ui.scalapay_widget.amount_selector_help',
+            'ui.scalapay_widget.product_amount_calculated',
             'ui.scalapay_widget.no_merchant_token',
         ],
         'validators' => [

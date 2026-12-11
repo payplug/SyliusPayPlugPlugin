@@ -14,7 +14,11 @@
         {% for page in constant('PayPlug\\SyliusPayPlugPlugin\\Scalapay\\ScalapayWidgetSettings::PAGES') %}
             <div class="col-12 col-lg-4">
                 {{ form_row(config_form['scalapay_widget_' ~ page]) }}
-                {{ form_row(config_form['scalapay_widget_' ~ page ~ '_amount_selector']) }}
+                {% if constant('PayPlug\\SyliusPayPlugPlugin\\Scalapay\\ScalapayWidgetSettings::DEFAULT_AMOUNT_SELECTORS')[page] is defined %}
+                    {{ form_row(config_form['scalapay_widget_' ~ page ~ '_amount_selector']) }}
+                {% else %}
+                    <p class="form-text">{{ 'payplug_sylius_payplug_plugin.ui.scalapay_widget.product_amount_calculated'|trans }}</p>
+                {% endif %}
             </div>
         {% endfor %}
     </div>
