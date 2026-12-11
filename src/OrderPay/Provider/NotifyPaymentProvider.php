@@ -20,6 +20,10 @@ use Symfony\Component\HttpFoundation\Request;
 #[AsNotifyPaymentProvider]
 final class NotifyPaymentProvider implements NotifyPaymentProviderInterface
 {
+    // Sylius maps sylius_order.id as `integer` (int4): a larger value can never be an order id,
+    // and PostgreSQL would raise 22003 instead of returning no row.
+    private const MAX_ORDER_ID = 2147483647;
+
     public function __construct(
         private OrderRepositoryInterface $orderRepository,
     ) {
@@ -61,13 +65,23 @@ final class NotifyPaymentProvider implements NotifyPaymentProviderInterface
             // @see \PayPlug\SyliusPayPlugPlugin\Creator\PayPlugPaymentDataCreator order_number can be number/token or id
             $order = $this->orderRepository->findOneBy(['tokenValue' => $orderReference]);
         }
-        if (null === $order) {
-            $order = $this->orderRepository->findOneBy(['id' => $orderReference]);
+        if (null === $order && null !== $orderId = $this->toOrderId($orderReference)) {
+            $order = $this->orderRepository->findOneBy(['id' => $orderId]);
         }
         if (!$order instanceof OrderInterface) {
             throw new \InvalidArgumentException(sprintf('Order with reference "%s" not found', $orderReference));
         }
 
         return $order;
+    }
+
+    private function toOrderId(string $reference): ?int
+    {
+        if (!ctype_digit($reference) || (string) (int) $reference !== $reference) {
+            return null;
+        }
+        $orderId = (int) $reference;
+
+        return $orderId >= 1 && $orderId <= self::MAX_ORDER_ID ? $orderId : null;
     }
 }
