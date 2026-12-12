@@ -13,12 +13,14 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         libjpeg-dev \
         libfreetype6-dev \
         libsodium-dev \
+        libpq-dev \
     && docker-php-ext-configure gd --with-freetype --with-jpeg \
     && docker-php-ext-install -j$(nproc) \
         intl \
         gd \
         sodium \
         pdo_mysql \
+        pdo_pgsql \
         mbstring \
         xml \
         dom \
