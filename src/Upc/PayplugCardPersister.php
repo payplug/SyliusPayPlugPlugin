@@ -4,8 +4,7 @@ declare(strict_types=1);
 
 namespace PayPlug\SyliusPayPlugPlugin\Upc;
 
-use Doctrine\DBAL\Exception\UniqueConstraintViolationException;
-use Doctrine\Persistence\ManagerRegistry;
+use PayPlug\SyliusPayPlugPlugin\Card\CardInserterInterface;
 use PayPlug\SyliusPayPlugPlugin\Entity\Card;
 use PayPlug\SyliusPayPlugPlugin\PaymentProcessing\HostedFieldsCaptureData;
 use Sylius\Component\Core\Model\PaymentInterface;
@@ -32,7 +31,7 @@ final class PayplugCardPersister
     public function __construct(
         private FactoryInterface $payplugCardFactory,
         private RepositoryInterface $payplugCardRepository,
-        private ManagerRegistry $managerRegistry,
+        private CardInserterInterface $cardInserter,
     ) {
     }
 
@@ -73,8 +72,8 @@ final class PayplugCardPersister
         // operation id notifying the same alias), or any future path that also calls persist()
         // for an alias already stored. This check-then-act is not by itself race-proof — the
         // synchronous frictionless capture and the async webhook can both reach persist() for the
-        // same alias — so a DB-level unique constraint on (external_id, is_live) backs it up; see
-        // the catch below.
+        // same alias — so a DB-level unique constraint on (external_id, is_live) backs it up, and
+        // insertIfAbsent() below turns a lost race into a no-op.
         if (null !== $this->payplugCardRepository->findOneBy(['externalId' => $aliasId, 'isLive' => $isLive])) {
             return;
         }
@@ -116,16 +115,7 @@ final class PayplugCardPersister
             ->setPaymentMethod($method)
         ;
 
-        try {
-            $this->payplugCardRepository->add($card);
-        } catch (UniqueConstraintViolationException) {
-            // The findOneBy() guard above lost a race against a concurrent persist() call for the
-            // same alias — that other call already stored the canonical Card row, so there is
-            // nothing left to do here. Doctrine's UnitOfWork closes the EntityManager on ANY
-            // flush failure, catch included — reset the registry so Doctrine work resolved fresh
-            // after this point doesn't inherit the now-closed instance.
-            $this->managerRegistry->resetManager();
-        }
+        $this->cardInserter->insertIfAbsent($card);
     }
 
     private function sanitizeBrand(mixed $value): ?string

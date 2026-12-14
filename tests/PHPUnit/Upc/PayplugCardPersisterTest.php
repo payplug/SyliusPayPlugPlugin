@@ -4,8 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\PayPlug\SyliusPayPlugPlugin\PHPUnit\Upc;
 
-use Doctrine\DBAL\Exception\UniqueConstraintViolationException;
-use Doctrine\Persistence\ManagerRegistry;
+use PayPlug\SyliusPayPlugPlugin\Card\CardInserterInterface;
 use PayPlug\SyliusPayPlugPlugin\Entity\Card;
 use PayPlug\SyliusPayPlugPlugin\Upc\PayplugCardPersister;
 use PHPUnit\Framework\MockObject\MockObject;
@@ -25,7 +24,7 @@ final class PayplugCardPersisterTest extends TestCase
 
     private RepositoryInterface&MockObject $payplugCardRepository;
 
-    private ManagerRegistry&MockObject $managerRegistry;
+    private CardInserterInterface&MockObject $cardInserter;
 
     private PayplugCardPersister $persister;
 
@@ -33,9 +32,9 @@ final class PayplugCardPersisterTest extends TestCase
     {
         $this->payplugCardFactory = $this->createMock(FactoryInterface::class);
         $this->payplugCardRepository = $this->createMock(RepositoryInterface::class);
-        $this->managerRegistry = $this->createMock(ManagerRegistry::class);
+        $this->cardInserter = $this->createMock(CardInserterInterface::class);
 
-        $this->persister = new PayplugCardPersister($this->payplugCardFactory, $this->payplugCardRepository, $this->managerRegistry);
+        $this->persister = new PayplugCardPersister($this->payplugCardFactory, $this->payplugCardRepository, $this->cardInserter);
     }
 
     private function paymentWithOrder(?CustomerInterface $customer): PaymentInterface&MockObject
@@ -64,7 +63,7 @@ final class PayplugCardPersisterTest extends TestCase
     {
         $payment = $this->paymentWithOrder(null);
 
-        $this->payplugCardRepository->expects(self::never())->method('add');
+        $this->cardInserter->expects(self::never())->method('insertIfAbsent');
 
         $this->persister->persist('alias_1', $payment, $this->corePaymentMethod(), [], []);
     }
@@ -74,7 +73,7 @@ final class PayplugCardPersisterTest extends TestCase
         $payment = $this->paymentWithOrder($this->createMock(CustomerInterface::class));
         $method = $this->createMock(PaymentMethodInterface::class);
 
-        $this->payplugCardRepository->expects(self::never())->method('add');
+        $this->cardInserter->expects(self::never())->method('insertIfAbsent');
 
         $this->persister->persist('alias_1', $payment, $method, [], []);
     }
@@ -86,24 +85,21 @@ final class PayplugCardPersisterTest extends TestCase
         $this->payplugCardRepository->method('findOneBy')
             ->with(['externalId' => 'alias_1', 'isLive' => false])
             ->willReturn(new Card());
-        $this->payplugCardRepository->expects(self::never())->method('add');
+        $this->cardInserter->expects(self::never())->method('insertIfAbsent');
 
         $this->persister->persist('alias_1', $payment, $this->corePaymentMethod(), [], []);
     }
 
-    public function testPersist_whenAddLosesARaceAgainstAConcurrentPersistCallForTheSameAlias_doesNotThrow(): void
+    public function testPersist_whenAConcurrentCallStoredTheAliasFirst_doesNotThrow(): void
     {
         $payment = $this->paymentWithOrder($this->createMock(CustomerInterface::class));
 
         $card = new Card();
         $this->payplugCardFactory->method('createNew')->willReturn($card);
-        $this->payplugCardRepository->method('add')->with($card)
-            ->willThrowException($this->createMock(UniqueConstraintViolationException::class));
-        $this->managerRegistry->expects(self::once())->method('resetManager');
+        $this->cardInserter->expects(self::once())->method('insertIfAbsent')->with($card)->willReturn(false);
+        $this->payplugCardRepository->expects(self::never())->method('add');
 
         $this->persister->persist('alias_1', $payment, $this->corePaymentMethod(), [], []);
-
-        $this->addToAssertionCount(1);
     }
 
     public function testPersist_withFetchedCardDataAvailable_takesPrecedenceOverDetailsFallback(): void
@@ -114,7 +110,7 @@ final class PayplugCardPersisterTest extends TestCase
 
         $card = new Card();
         $this->payplugCardFactory->method('createNew')->willReturn($card);
-        $this->payplugCardRepository->expects(self::once())->method('add')->with($card);
+        $this->cardInserter->expects(self::once())->method('insertIfAbsent')->with($card)->willReturn(true);
 
         $this->persister->persist(
             'alias_1',
