@@ -5,11 +5,9 @@ declare(strict_types=1);
 namespace PayPlug\SyliusPayPlugPlugin\Migrations;
 
 use Doctrine\DBAL\Schema\Schema;
+use Doctrine\DBAL\Types\Types;
 use Doctrine\Migrations\AbstractMigration;
 
-/**
- * Auto-generated Migration: Please modify to your needs!
- */
 final class Version20210410143918 extends AbstractMigration
 {
     public function getDescription(): string
@@ -19,34 +17,26 @@ final class Version20210410143918 extends AbstractMigration
 
     public function up(Schema $schema): void
     {
-        // this up() migration is auto-generated, please modify it to your needs
-        $this->addSql('CREATE TABLE payplug_refund_history (
-          id INT AUTO_INCREMENT NOT NULL,
-          refund_payment_id INT DEFAULT NULL,
-          payment_id INT DEFAULT NULL,
-          externalId VARCHAR(255) DEFAULT NULL,
-          value INT DEFAULT NULL,
-          processed TINYINT(1) NOT NULL,
-          createdAt DATETIME NOT NULL,
-          UNIQUE INDEX UNIQ_2D7BF4D8E739D017 (refund_payment_id),
-          INDEX IDX_2D7BF4D84C3A3BB (payment_id),
-          PRIMARY KEY(id)
-        ) DEFAULT CHARACTER SET UTF8 COLLATE `UTF8_unicode_ci` ENGINE = InnoDB');
-        $this->addSql('ALTER TABLE
-          payplug_refund_history
-        ADD
-          CONSTRAINT FK_2D7BF4D8E739D017 FOREIGN KEY (refund_payment_id) REFERENCES sylius_refund_refund_payment (id)');
-        $this->addSql('ALTER TABLE
-          payplug_refund_history
-        ADD
-          CONSTRAINT FK_2D7BF4D84C3A3BB FOREIGN KEY (payment_id) REFERENCES sylius_payment (id) ON DELETE
-        SET
-          NULL');
+        $table = $schema->createTable('payplug_refund_history');
+        $table->addColumn('id', Types::INTEGER, ['autoincrement' => true]);
+        $table->addColumn('refund_payment_id', Types::INTEGER, ['notnull' => false]);
+        $table->addColumn('payment_id', Types::INTEGER, ['notnull' => false]);
+        $table->addColumn('externalId', Types::STRING, ['length' => 255, 'notnull' => false]);
+        $table->addColumn('value', Types::INTEGER, ['notnull' => false]);
+        $table->addColumn('processed', Types::BOOLEAN);
+        $table->addColumn('createdAt', Types::DATETIME_MUTABLE);
+        $table->setPrimaryKey(['id']);
+        $table->addUniqueIndex(['refund_payment_id'], 'UNIQ_2D7BF4D8E739D017');
+        $table->addIndex(['payment_id'], 'IDX_2D7BF4D84C3A3BB');
+        $table->addForeignKeyConstraint('sylius_refund_refund_payment', ['refund_payment_id'], ['id'], [], 'FK_2D7BF4D8E739D017');
+        $table->addForeignKeyConstraint('sylius_payment', ['payment_id'], ['id'], ['onDelete' => 'SET NULL'], 'FK_2D7BF4D84C3A3BB');
+        $table->addOption('charset', 'utf8');
+        $table->addOption('collation', 'utf8_unicode_ci');
+        $table->addOption('engine', 'InnoDB');
     }
 
     public function down(Schema $schema): void
     {
-        // this down() migration is auto-generated, please modify it to your needs
-        $this->addSql('DROP TABLE payplug_refund_history');
+        $schema->dropTable('payplug_refund_history');
     }
 }
