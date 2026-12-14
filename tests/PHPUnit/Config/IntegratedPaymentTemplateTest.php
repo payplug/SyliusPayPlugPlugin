@@ -116,6 +116,7 @@ final class IntegratedPaymentTemplateTest extends TestCase
             'is_save_card_enabled' => static fn (): bool => false,
             'stimulus_target' => static fn (string $controller, string $target): string => sprintf('[target %s]', $target),
             'payplug_integrated_payment_csrf_token' => $csrfToken ?? static fn (array $order): string => 'token-of-order-' . $order['id'],
+            'payplug_integrated_payment_sdk_url' => static fn (): string => 'https://cdn.payplug.com/js/integrated-payment/v1/index.js',
         ];
         foreach ($functions as $name => $function) {
             $twig->addFunction(new TwigFunction($name, $function));
