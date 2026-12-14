@@ -5,11 +5,9 @@ declare(strict_types=1);
 namespace PayPlug\SyliusPayPlugPlugin\Migrations;
 
 use Doctrine\DBAL\Schema\Schema;
+use Doctrine\DBAL\Types\Types;
 use Doctrine\Migrations\AbstractMigration;
 
-/**
- * Auto-generated Migration: Please modify to your needs!
- */
 final class Version20210823123914 extends AbstractMigration
 {
     public function getDescription(): string
@@ -19,40 +17,29 @@ final class Version20210823123914 extends AbstractMigration
 
     public function up(Schema $schema): void
     {
-        // this up() migration is auto-generated, please modify it to your needs
-        $this->addSql('CREATE TABLE payplug_cards (
-          id INT AUTO_INCREMENT NOT NULL,
-          external_id VARCHAR(255) NOT NULL,
-          last4 VARCHAR(255) NOT NULL,
-          country VARCHAR(255) NOT NULL,
-          exp_month INT NOT NULL,
-          exp_year INT NOT NULL,
-          brand VARCHAR(255) NOT NULL,
-          is_live TINYINT(1) NOT NULL,
-          PRIMARY KEY(id)
-        ) DEFAULT CHARACTER SET UTF8 COLLATE `UTF8_unicode_ci` ENGINE = InnoDB');
-        $this->addSql('ALTER TABLE payplug_cards ADD customer_id INT NOT NULL');
-        $this->addSql('ALTER TABLE
-          payplug_cards
-        ADD
-          CONSTRAINT FK_5A9F79629395C3F3 FOREIGN KEY (customer_id) REFERENCES sylius_customer (id)');
-        $this->addSql('CREATE INDEX IDX_5A9F79629395C3F3 ON payplug_cards (customer_id)');
-        $this->addSql('ALTER TABLE payplug_cards ADD paymentMethod_id INT NOT NULL');
-        $this->addSql('ALTER TABLE
-          payplug_cards
-        ADD
-          CONSTRAINT FK_5A9F7962F57FBCCC FOREIGN KEY (paymentMethod_id) REFERENCES sylius_payment_method (id)');
-        $this->addSql('CREATE INDEX IDX_5A9F7962F57FBCCC ON payplug_cards (paymentMethod_id)');
+        $table = $schema->createTable('payplug_cards');
+        $table->addColumn('id', Types::INTEGER, ['autoincrement' => true]);
+        $table->addColumn('external_id', Types::STRING, ['length' => 255]);
+        $table->addColumn('last4', Types::STRING, ['length' => 255]);
+        $table->addColumn('country', Types::STRING, ['length' => 255]);
+        $table->addColumn('exp_month', Types::INTEGER);
+        $table->addColumn('exp_year', Types::INTEGER);
+        $table->addColumn('brand', Types::STRING, ['length' => 255]);
+        $table->addColumn('is_live', Types::BOOLEAN);
+        $table->addColumn('customer_id', Types::INTEGER);
+        $table->addColumn('paymentMethod_id', Types::INTEGER);
+        $table->setPrimaryKey(['id']);
+        $table->addIndex(['customer_id'], 'IDX_5A9F79629395C3F3');
+        $table->addIndex(['paymentMethod_id'], 'IDX_5A9F7962F57FBCCC');
+        $table->addForeignKeyConstraint('sylius_customer', ['customer_id'], ['id'], [], 'FK_5A9F79629395C3F3');
+        $table->addForeignKeyConstraint('sylius_payment_method', ['paymentMethod_id'], ['id'], [], 'FK_5A9F7962F57FBCCC');
+        $table->addOption('charset', 'utf8');
+        $table->addOption('collation', 'utf8_unicode_ci');
+        $table->addOption('engine', 'InnoDB');
     }
 
     public function down(Schema $schema): void
     {
-        // this down() migration is auto-generated, please modify it to your needs
-        $this->addSql('ALTER TABLE payplug_cards DROP FOREIGN KEY FK_5A9F79629395C3F3');
-        $this->addSql('DROP INDEX IDX_5A9F79629395C3F3 ON payplug_cards');
-        $this->addSql('ALTER TABLE payplug_cards DROP FOREIGN KEY FK_5A9F7962F57FBCCC');
-        $this->addSql('DROP INDEX IDX_5A9F7962F57FBCCC ON payplug_cards');
-
-        $this->addSql('DROP TABLE payplug_cards');
+        $schema->dropTable('payplug_cards');
     }
 }
