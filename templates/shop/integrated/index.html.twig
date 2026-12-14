@@ -4,7 +4,7 @@
 {% endif %}
 {% set init_csrf_token = order is defined ? payplug_integrated_payment_csrf_token(order) : null %}
 
-<script type="text/javascript" src="https://cdn.payplug.com/js/integrated-payment/v1/index.js"></script>
+<script type="text/javascript" src="{{ payplug_integrated_payment_sdk_url()|e('html_attr') }}"></script>
 <script type="text/javascript">
   /* <![CDATA[ */
   var payplug_integrated_payment_params = {
