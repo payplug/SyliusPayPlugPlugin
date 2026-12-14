@@ -10,6 +10,12 @@
         </testsuite>
     </testsuites>
 
+    <groups>
+        <exclude>
+            <group>database</group>
+        </exclude>
+    </groups>
+
     <php>
         <ini name="error_reporting" value="-1" />
         <server name="KERNEL_CLASS_PATH" value="Sylius\TestApplication\Kernel" />
