@@ -27,16 +27,19 @@ use Sylius\Component\Core\Model\PaymentInterface;
 class PayPlugPaymentReference
 {
     /**
+     * IDENTITY, not AUTO: PaymentReferenceSynchronizer inserts rows with raw SQL and no id, so the
+     * column must carry its own default on every platform and DBAL version.
+     *
      * @var int|null
      *
      * @ORM\Id()
      *
-     * @ORM\GeneratedValue()
+     * @ORM\GeneratedValue(strategy="IDENTITY")
      *
      * @ORM\Column(type="integer")
      */
     #[ORM\Id]
-    #[ORM\GeneratedValue]
+    #[ORM\GeneratedValue(strategy: 'IDENTITY')]
     #[ORM\Column(type: Types::INTEGER)]
     private $id;
 
