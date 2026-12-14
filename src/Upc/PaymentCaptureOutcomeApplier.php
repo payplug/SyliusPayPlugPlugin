@@ -7,6 +7,7 @@ namespace PayPlug\SyliusPayPlugPlugin\Upc;
 use PayPlug\SyliusPayPlugPlugin\Command\PaymentCaptureFlow;
 use PayPlug\SyliusPayPlugPlugin\Exception\InvalidFrontUrlException;
 use PayplugUnifiedCore\Contracts\IOrderStateMutator;
+use PayplugUnifiedCore\DataValues\PaymentOutcome;
 use PayplugUnifiedCore\Output\PaymentOutput;
 use PayplugUnifiedCore\Utilities\Helpers\ExecCodeMapper;
 use Psr\Log\LoggerInterface;
@@ -137,8 +138,6 @@ final class PaymentCaptureOutcomeApplier
             return;
         }
 
-        $paymentRequest->setResponseData(['status' => $output->status]);
-
         // No 3DS redirect means the outcome is already known synchronously — apply it to the
         // actual Sylius Payment right away instead of waiting on the async webhook, which may
         // be delayed or, in this test environment, never arrive at all. SyliusOrderStateMutator
@@ -146,11 +145,22 @@ final class PaymentCaptureOutcomeApplier
         // run again if/when the webhook (e.g. NotifyHostedPaymentRequestHandler) eventually shows up.
         $responseBody = \json_decode($output->body, true);
         $execCode = \is_array($responseBody) ? ($responseBody['execCode'] ?? null) : null;
-        if (\is_string($execCode)) {
-            // An authorization-only payment's success is "authorized", not "paid" — see
-            // AuthorizationDetails::resolveCreationOutcome().
-            $outcome = AuthorizationDetails::fromDetails($payment->getDetails())->resolveCreationOutcome(ExecCodeMapper::toPaymentOutcome($execCode));
-            $this->orderStateMutator->apply(ResourceIdentifier::toString($payment->getId()), $outcome);
+        if (!\is_string($execCode)) {
+            $paymentRequest->setResponseData(['status' => $output->status]);
+
+            return;
         }
+
+        // An authorization-only payment's success is "authorized", not "paid" — see
+        // AuthorizationDetails::resolveCreationOutcome().
+        $outcome = AuthorizationDetails::fromDetails($payment->getDetails())->resolveCreationOutcome(ExecCodeMapper::toPaymentOutcome($execCode));
+
+        $responseData = ['status' => $output->status, 'outcome' => $outcome, 'exec_code' => $execCode];
+        if (PaymentOutcome::FAILED === $outcome) {
+            $responseData['decline'] = PaymentDeclineDetails::fromBody($output->body)->toArray();
+        }
+        $paymentRequest->setResponseData($responseData);
+
+        $this->orderStateMutator->apply(ResourceIdentifier::toString($payment->getId()), $outcome);
     }
 }

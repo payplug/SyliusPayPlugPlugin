@@ -61,6 +61,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   called, a `null` URL is handled as not sent, and an allowed URL that cannot match any front URL
   fails the container compilation. The Apple Pay routes accept the same URLs for their `returnUrl`:
   `return_url` on success or failure, `cancel_url` on cancel (see [UPGRADE.md](UPGRADE.md))
+- Payment request response for a Hosted Fields or saved card payment without 3-D Secure redirect:
+  next to the unchanged `status`, `responseData` carries the payment `outcome` (`paid`, `authorized`,
+  `three_ds_pending` or `failed`) and the PayPlug `exec_code`, so a headless front knows whether the
+  payment was accepted without reading the order again. `failed` means the payment was not accepted
+  (any `exec_code` other than `0000` or `0001`) and also carries `decline` (`code`, `reason`,
+  `retry_advice`, each `null` when PayPlug does not send it) with the detail, a `4xxx` code being
+  a refusal by the card issuer. A response without `outcome` (no readable `exec_code`) means the
+  result is unknown: read the order again. The payment request itself stays `completed`. After a
+  refusal or an abandon the order gets a new payment: use the order's last payment for the next
+  payment request
 
 > [!IMPORTANT]
 > Merchants will need to contact support to switch to the new authentication method.
