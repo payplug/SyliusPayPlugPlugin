@@ -133,6 +133,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   only looked up by id when the reference is a positive integer written without leading zeros, so
   on every database, MySQL and MariaDB included, a reference such as `007` or ` 12` no longer
   matches an order by id
+- The PayPlug migrations run on PostgreSQL: they stopped at the first one, so no PayPlug table was
+  created. On MySQL and MariaDB they create the same tables as before, and an already migrated
+  database has no new migration to run
 
 ### Breaking changes for anyone extending the plugin
 
