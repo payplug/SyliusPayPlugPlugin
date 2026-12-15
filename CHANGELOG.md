@@ -155,6 +155,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 | `ScalapayGatewayConfigurationTypeExtension`, `IsScalapayAmountRangeValid` and its validator | `PproEligibilityTypeExtension`, `Ppro\PproConfigurationValidator` |
 | `ScalapayGatewayFactory::MIN_AMOUNT` / `MAX_AMOUNT` — **deprecated**, no longer read | `payment_method.configured_amount` in the gateway config |
 | `SupportedMethodsProvider`, `CapturePaymentRequestHandler`, `UnifiedAuthenticationController`, `PostSavePaymentMethodEventListener` constructors | new PPRO collaborators, see [UPGRADE.md](UPGRADE.md) |
+| Templates `shop/oney/cart/pay_with_oney.html.twig` and `shop/scalapay/cart/widget.html.twig` — now always render their container (`#payplug-cart-oney`, `#payplug-cart-scalapay`), empty when the block is not shown | see [UPGRADE.md](UPGRADE.md) |
 | `HostedFieldsCaptureData::__construct()` — now `($hfToken, $selectedBrand, $saveCard, HostedFieldsCardDetails $card, $cardHolderName)`; the brand and the name are validated and throw `InvalidHostedFieldsSubmissionException` | pass the card metadata as a `HostedFieldsCardDetails` and the cardholder name |
 | `HostedFieldsCaptureData::$last4`, `$expirationMonth`, `$expirationYear`, `$countryCode` | `$card->last4`, `$card->expirationMonth`, `$card->expirationYear`, `$card->countryCode` |
 | `PostPaymentSelectEventSubscriber::__construct()` | now also takes a `LoggerInterface` (container-built) |
