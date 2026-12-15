@@ -1,4 +1,5 @@
-{% if is_oney_enabled() and can_show_mea() %}
+<div id="payplug-cart-oney">
+{%- if is_oney_enabled() and can_show_mea() -%}
     {% set data = [] %}
     {% set logo_disabled = '3x4x-alt.svg' %}
     {% set logo_enabled = '3x4x.svg' %}
@@ -52,4 +53,5 @@
             {% endif %}
         </div>
     </div>
-{% endif %}
+{%- endif -%}
+</div>

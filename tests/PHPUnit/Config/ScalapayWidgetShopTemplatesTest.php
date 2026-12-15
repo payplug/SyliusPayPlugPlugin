@@ -20,7 +20,8 @@ use Twig\TwigFunction;
 /**
  * Renders the storefront Scalapay templates with the widget functions stubbed. The CCD2 rules of
  * the widget are checked on the output: the v5 module script only, the tag alone with no text,
- * class or style around it, and attributes escaped. At checkout, the tag sits in a
+ * class or style around it, and attributes escaped. In the cart, the tag sits alone in a container
+ * that only has an id, rendered even without widget. At checkout, the tag sits in a
  * checkout-select-payment trigger container that only toggles its visibility (inline `display`,
  * hidden until the Scalapay method is selected, a choice validated by the PO in PRE-3945), with no
  * other text or styling. On the product page the tag is rendered hidden in the element of the
@@ -108,7 +109,7 @@ final class ScalapayWidgetShopTemplatesTest extends TestCase
      */
     public static function cartAndCheckoutTemplates(): iterable
     {
-        yield 'cart' => ['cart', 'shop/scalapay/cart/widget.html.twig', '#^<scalapay-widget[^>]*></scalapay-widget>$#'];
+        yield 'cart' => ['cart', 'shop/scalapay/cart/widget.html.twig', '#^<div id="payplug-cart-scalapay">\s*<scalapay-widget[^>]*></scalapay-widget>\s*</div>$#'];
         yield 'checkout' => [
             'checkout',
             'shop/scalapay/checkout/widget.html.twig',
@@ -150,8 +151,16 @@ final class ScalapayWidgetShopTemplatesTest extends TestCase
     public static function pageTemplates(): iterable
     {
         yield 'product' => ['shop/scalapay/product/widget.html.twig'];
-        yield 'cart' => ['shop/scalapay/cart/widget.html.twig'];
         yield 'checkout' => ['shop/scalapay/checkout/widget.html.twig'];
+    }
+
+    /**
+     * The cart zone is re-merged by position by the Sylius Live Component: the container is rendered
+     * in every state so that the blocks after it, such as the checkout button, keep their place.
+     */
+    public function testCartRendersAnEmptyContainerWithoutWidget(): void
+    {
+        self::assertSame('<div id="payplug-cart-scalapay"></div>', trim($this->render('shop/scalapay/cart/widget.html.twig')));
     }
 
     public function testCheckoutWidgetIsRenderedInTheScalapayRowForTheOrder(): void
