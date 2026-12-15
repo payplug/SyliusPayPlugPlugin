@@ -132,6 +132,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   connection. A method that is already connected for its current mode keeps its state when a
   re-connection fails or is abandoned: its credentials stay valid, and only the error message is
   shown
+- A PayPlug payment method can be created and saved again on Sylius 2.2.13+: the admin form no longer
+  adds the legacy `payum.http_client` service reference to the gateway config, which Sylius's
+  `SafeGatewayConfigValues` constraint rejects, and removes it from configs stored by older versions
+  the next time they are saved
 
 ### Breaking changes for anyone extending the plugin
 

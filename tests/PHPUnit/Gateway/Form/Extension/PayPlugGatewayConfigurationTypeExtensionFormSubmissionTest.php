@@ -215,6 +215,80 @@ final class PayPlugGatewayConfigurationTypeExtensionFormSubmissionTest extends T
         self::assertTrue($form->isValid());
     }
 
+    public function testSubmit_newConfig_doesNotAddPayumHttpClient(): void
+    {
+        $form = $this->createRootForm();
+        $configForm = $form->get('gatewayConfig')->get('config');
+        $configForm->setData([]);
+
+        self::assertArrayNotHasKey('payum.http_client', $configForm->getData());
+
+        $form->submit([
+            'gatewayConfig' => [
+                'config' => [
+                    PayPlugGatewayFactory::ONE_CLICK => false,
+                    PayPlugGatewayFactory::DEFERRED_CAPTURE => false,
+                    PayPlugGatewayFactory::DISPLAY_MODE_FIELD => PayPlugGatewayFactory::DISPLAY_MODE_INTEGRATED_PAYMENT,
+                    PayPlugGatewayFactory::HF_IDENTIFIER => '',
+                ],
+            ],
+        ]);
+
+        self::assertTrue($form->isValid());
+        self::assertArrayNotHasKey('payum.http_client', $configForm->getData());
+    }
+
+    public function testSubmit_storedConfigWithLegacyPayumHttpClient_removesItAndKeepsOtherValues(): void
+    {
+        $form = $this->createRootForm();
+        $configForm = $form->get('gatewayConfig')->get('config');
+        $configForm->setData([
+            'secretKey' => 'sk_test_123',
+            PayPlugGatewayFactory::ONE_CLICK => true,
+            PayPlugGatewayFactory::DEFERRED_CAPTURE => false,
+            PayPlugGatewayFactory::INTEGRATED_PAYMENT => true,
+            PayPlugGatewayFactory::HOSTED_FIELDS => false,
+            'payum.http_client' => '@payplug_sylius_payplug_plugin.api_client.payplug',
+        ]);
+
+        self::assertArrayNotHasKey('payum.http_client', $configForm->getData());
+
+        $form->submit([
+            'gatewayConfig' => [
+                'config' => [
+                    PayPlugGatewayFactory::ONE_CLICK => true,
+                    PayPlugGatewayFactory::DEFERRED_CAPTURE => false,
+                    PayPlugGatewayFactory::DISPLAY_MODE_FIELD => PayPlugGatewayFactory::DISPLAY_MODE_INTEGRATED_PAYMENT,
+                    PayPlugGatewayFactory::HF_IDENTIFIER => '',
+                ],
+            ],
+        ]);
+
+        self::assertTrue($form->isValid());
+        $data = $configForm->getData();
+        self::assertIsArray($data);
+        self::assertArrayNotHasKey('payum.http_client', $data);
+        self::assertSame('sk_test_123', $data['secretKey']);
+        self::assertTrue($data[PayPlugGatewayFactory::ONE_CLICK]);
+        self::assertTrue($data[PayPlugGatewayFactory::INTEGRATED_PAYMENT]);
+        self::assertFalse($data[PayPlugGatewayFactory::HOSTED_FIELDS]);
+    }
+
+    public function testSetData_storedConfigWithNullPayumHttpClient_removesIt(): void
+    {
+        $form = $this->createRootForm();
+        $configForm = $form->get('gatewayConfig')->get('config');
+        $configForm->setData([
+            PayPlugGatewayFactory::ONE_CLICK => false,
+            'payum.http_client' => null,
+        ]);
+
+        $data = $configForm->getData();
+        self::assertIsArray($data);
+        self::assertArrayNotHasKey('payum.http_client', $data);
+        self::assertFalse($data[PayPlugGatewayFactory::ONE_CLICK]);
+    }
+
     /**
      * Builds a minimal but realistic 3-level tree: root (the PaymentMethod form, exposing
      * "channels") -> gatewayConfig -> config (PayPlugGatewayConfigurationType, the type under
