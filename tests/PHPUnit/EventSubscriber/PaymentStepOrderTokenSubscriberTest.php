@@ -15,6 +15,8 @@ use Sylius\Component\Core\Model\ChannelInterface;
 use Sylius\Component\Core\Model\OrderInterface;
 use Sylius\Component\Core\Model\PaymentMethodInterface;
 use Sylius\Component\Core\TokenAssigner\OrderTokenAssignerInterface;
+use Symfony\Component\HttpFoundation\Request;
+use Symfony\Component\HttpFoundation\RequestStack;
 
 final class PaymentStepOrderTokenSubscriberTest extends TestCase
 {
@@ -24,6 +26,8 @@ final class PaymentStepOrderTokenSubscriberTest extends TestCase
 
     private EntityManagerInterface&MockObject $entityManager;
 
+    private RequestStack $requestStack;
+
     private PaymentStepOrderTokenSubscriber $subscriber;
 
     protected function setUp(): void
@@ -31,11 +35,14 @@ final class PaymentStepOrderTokenSubscriberTest extends TestCase
         $this->orderTokenAssigner = $this->createMock(OrderTokenAssignerInterface::class);
         $this->paymentMethodRepository = $this->createMock(PaymentMethodRepositoryInterface::class);
         $this->entityManager = $this->createMock(EntityManagerInterface::class);
+        $this->requestStack = new RequestStack();
+        $this->requestStack->push(Request::create('/checkout/select-payment', 'GET'));
 
         $this->subscriber = new PaymentStepOrderTokenSubscriber(
             $this->orderTokenAssigner,
             $this->paymentMethodRepository,
             $this->entityManager,
+            $this->requestStack,
         );
     }
 
@@ -97,6 +104,48 @@ final class PaymentStepOrderTokenSubscriberTest extends TestCase
 
         $this->subscriber->assignOrderToken(new ResourceControllerEvent(
             $this->cart('existing-token', $this->createMock(ChannelInterface::class)),
+        ));
+    }
+
+    /**
+     * The payment step is also re-rendered after an invalid PUT, once the form has written the
+     * submitted data into the cart: nothing may be flushed then.
+     *
+     * @return iterable<string, array{string}>
+     */
+    public static function unsafeMethods(): iterable
+    {
+        yield 'PUT' => ['PUT'];
+        yield 'POST' => ['POST'];
+    }
+
+    /**
+     * @dataProvider unsafeMethods
+     */
+    public function testAnUnsafeRequestGetsNoTokenAndNothingIsWritten(string $method): void
+    {
+        $this->requestStack->pop();
+        $this->requestStack->push(Request::create('/checkout/select-payment', $method));
+
+        $this->paymentMethodRepository->expects(self::never())->method(self::anything());
+        $this->orderTokenAssigner->expects(self::never())->method(self::anything());
+        $this->entityManager->expects(self::never())->method('flush');
+
+        $this->subscriber->assignOrderToken(new ResourceControllerEvent(
+            $this->cart(null, $this->createMock(ChannelInterface::class)),
+        ));
+    }
+
+    public function testWithoutMainRequestNothingIsDone(): void
+    {
+        $this->requestStack->pop();
+
+        $this->paymentMethodRepository->expects(self::never())->method(self::anything());
+        $this->orderTokenAssigner->expects(self::never())->method(self::anything());
+        $this->entityManager->expects(self::never())->method('flush');
+
+        $this->subscriber->assignOrderToken(new ResourceControllerEvent(
+            $this->cart(null, $this->createMock(ChannelInterface::class)),
         ));
     }
 

@@ -169,7 +169,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   shopper's details to the logs, only order and payment identifiers; a failed Apple Pay session now
   logs its cause
 - The Apple Pay routes identify the order by its token instead of its id, like the Sylius order
-  page, and refuse an order that is already paid (see [UPGRADE.md](UPGRADE.md))
+  page, and refuse an order that is already paid with their usual JSON failure; a failed Apple Pay
+  payment no longer sends the error message to the browser (see [UPGRADE.md](UPGRADE.md))
 
 ### Breaking changes for anyone extending the plugin
 

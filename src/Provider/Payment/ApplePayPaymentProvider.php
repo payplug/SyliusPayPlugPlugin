@@ -179,7 +179,8 @@ class ApplePayPaymentProvider
                 $paymentResource->abort($this->applePayClient->getConfiguration());
             } catch (\Throwable $throwable) {
                 $this->logger->error('[Payplug] ApplePay payment abort failed', [
-                    'payment_id' => $lastPayment->getId(),
+                    'payment_id' => $paymentResource->id,
+                    'sylius_payment_id' => $lastPayment->getId(),
                     'exception' => $throwable,
                 ]);
             }

@@ -134,6 +134,33 @@ final class ApplePayPaymentProviderTest extends TestCase
         }
     }
 
+    /**
+     * `payment_id` is the PayPlug payment id in every Apple Pay log; the Sylius id has its own key.
+     */
+    public function testPatch_abortFails_logsThePayplugAndTheSyliusPaymentIds(): void
+    {
+        $payment = $this->applePayPaymentInState(PaymentInterface::STATE_NEW);
+
+        $paymentResource = $this->payplugPayment();
+        $paymentResource->method('update')->willReturn(Payment::fromAttributes($this->paidPaymentAttributes(false)));
+        $paymentResource->method('abort')->willThrowException(new \RuntimeException('abort failed'));
+        $this->applePayClient->method('retrieve')->willReturn($paymentResource);
+
+        try {
+            $this->provider->patch($this->requestWithAppleToken(), $this->orderWithLastNewPayment($payment));
+            self::fail('A refused Apple Pay payment must not be returned as completed.');
+        } catch (PaymentNotCompletedException) {
+        }
+
+        $abortFailures = array_values(array_filter(
+            $this->logger->records,
+            static fn (array $record): bool => '[Payplug] ApplePay payment abort failed' === $record['message'],
+        ));
+        self::assertCount(1, $abortFailures);
+        self::assertSame('pay_test_123', $abortFailures[0]['context']['payment_id']);
+        self::assertSame(7, $abortFailures[0]['context']['sylius_payment_id']);
+    }
+
     public function testPatch_withoutANewPayment_logsOnlyTheOrderId(): void
     {
         $order = $this->createMock(OrderInterface::class);

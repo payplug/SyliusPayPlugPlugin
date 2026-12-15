@@ -49,12 +49,13 @@ use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
 use Symfony\Component\Lock\LockFactory;
 use Symfony\Component\Lock\LockInterface;
 use Symfony\Component\Lock\PersistingStoreInterface;
+use Symfony\Component\Lock\SharedLockInterface;
 use Symfony\Component\Lock\Store\InMemoryStore;
 use Symfony\Component\Routing\Generator\UrlGeneratorInterface;
 use Symfony\Component\Routing\RouteCollection;
 use Symfony\Component\Routing\RouterInterface;
-use Symfony\Component\Security\Core\Exception\AccessDeniedException;
 use Tests\PayPlug\SyliusPayPlugPlugin\PHPUnit\Support\RecordingLogger;
+use Webmozart\Assert\Assert;
 
 /**
  * Drives the Apple Pay actions through the real Sylius request configuration and resource lookup,
@@ -169,9 +170,13 @@ final class OrderControllerApplePayTest extends KernelTestCase
                 parent::__construct($store);
             }
 
-            public function createLock(string $resource, ?float $ttl = 300.0, bool $autoRelease = true): LockInterface
-            {
+            public function createLock(
+                string $resource,
+                ?float $ttl = 300.0,
+                bool $autoRelease = true,
+            ): SharedLockInterface {
                 $lock = parent::createLock($resource, $ttl, $autoRelease);
+                Assert::isInstanceOf($lock, SharedLockInterface::class);
                 $this->locks[] = $lock;
 
                 return $lock;
@@ -239,22 +244,12 @@ final class OrderControllerApplePayTest extends KernelTestCase
         $this->call($action, 'not-the-order-token');
     }
 
-    public function testPrepare_paidOrderIsRefusedAndChangesNothing(): void
-    {
-        $this->givenOrder($this->order(OrderPaymentStates::STATE_PAID));
-
-        $this->expectNoSideEffect();
-
-        $this->expectException(AccessDeniedException::class);
-
-        $this->call('prepare', self::ORDER_TOKEN);
-    }
-
     /**
      * @return iterable<string, array{string, int}>
      */
     public static function paidOrderFailureStatusCodes(): iterable
     {
+        yield 'prepare' => ['prepare', 200];
         yield 'complete' => ['complete', 400];
         yield 'cancel' => ['cancel', 200];
     }
@@ -380,9 +375,9 @@ final class OrderControllerApplePayTest extends KernelTestCase
                 'returnUrl' => '/sylius_shop_order_show?tokenValue=' . self::ORDER_TOKEN . '&_locale=fr_FR',
                 'responseToApple' => ['status' => 0],
                 'errors' => 'Payment not completed',
-                'message' => 'Refused',
             ],
         ], $this->json($response));
+        self::assertStringNotContainsString('Refused', (string) $response->getContent());
 
         $errors = $this->logger->recordsWithLevel('error');
         self::assertCount(1, $errors);

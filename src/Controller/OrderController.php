@@ -30,7 +30,6 @@ use Symfony\Component\HttpKernel\Attribute\AsController;
 use Symfony\Component\HttpKernel\Exception\HttpException;
 use Symfony\Component\Lock\LockFactory;
 use Symfony\Component\Routing\Attribute\Route;
-use Symfony\Component\Security\Core\Exception\AccessDeniedException;
 use Symfony\Contracts\Service\Attribute\Required;
 use Webmozart\Assert\Assert;
 
@@ -76,13 +75,14 @@ final class OrderController extends BaseOrderController
     {
         $configuration = $this->requestConfigurationFactory->create($this->metadata, $request);
         $resource = $this->findOrderOr404($configuration);
-        if ($this->isPaid($resource)) {
-            throw new AccessDeniedException();
-        }
 
         $frontUrls = $this->resolveFrontUrls($request, $resource);
         if (null === $frontUrls) {
             return $this->invalidReturnUrlResponse();
+        }
+
+        if ($this->isPaid($resource)) {
+            return $this->paidOrderResponse($frontUrls, $resource, Response::HTTP_OK);
         }
 
         return $this->preUpdateResponse($configuration, $resource) ??
@@ -179,7 +179,6 @@ final class OrderController extends BaseOrderController
             $dataResponse = [
                 ...$this->failureData($request, $frontUrls, $order),
                 'errors' => 'Payment not completed',
-                'message' => $exception->getMessage(),
             ];
 
             $this->logFailureCause('Could not complete ApplePay payment', $order, $exception);

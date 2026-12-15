@@ -341,9 +341,10 @@ What to do on upgrade:
   the old parameter no longer matches the routes and the page fails to render.
 - If your own code calls these routes, pass the order token instead of the order id.
 
-The three routes also refuse an order that is already paid: `complete` and `cancel` answer with
-their usual JSON failure, whose `data.returnUrl` is the order page, or the front `return_url` with
-`payplug_status=failed` when one is given.
+The three routes also refuse an order that is already paid, with their usual JSON failure
+(`success: false`, 200 for `prepare` and `cancel`, 400 for `complete`), whose `data.returnUrl` is the
+order page, or the front `return_url` with `payplug_status=failed` when one is given. A failed
+`complete` no longer returns the exception message in `data.message`.
 
 # Upgrading from 1.0.0
 
