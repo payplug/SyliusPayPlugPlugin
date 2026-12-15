@@ -4,8 +4,12 @@ declare(strict_types=1);
 
 namespace PayPlug\SyliusPayPlugPlugin\Controller;
 
+use PayPlug\SyliusPayPlugPlugin\Exception\InvalidFrontUrlException;
 use PayPlug\SyliusPayPlugPlugin\Exception\Payment\PaymentNotCompletedException;
 use PayPlug\SyliusPayPlugPlugin\Provider\Payment\ApplePayPaymentProvider;
+use PayPlug\SyliusPayPlugPlugin\Url\ApplePayReturnUrlResolver;
+use PayPlug\SyliusPayPlugPlugin\Url\FrontReturnStatus;
+use PayPlug\SyliusPayPlugPlugin\Url\FrontReturnUrls;
 use Psr\Log\LoggerInterface;
 use Sylius\Abstraction\StateMachine\StateMachineInterface;
 use Sylius\Bundle\OrderBundle\Controller\OrderController as BaseOrderController;
@@ -25,6 +29,7 @@ use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\HttpKernel\Attribute\AsController;
 use Symfony\Component\HttpKernel\Exception\HttpException;
 use Symfony\Component\Lock\LockFactory;
+use Symfony\Component\Lock\LockInterface;
 use Symfony\Component\Routing\Attribute\Route;
 use Symfony\Contracts\Service\Attribute\Required;
 use Webmozart\Assert\Assert;
@@ -55,6 +60,9 @@ final class OrderController extends BaseOrderController
 
     #[Required]
     public LoggerInterface $logger;
+
+    #[Required]
+    public ApplePayReturnUrlResolver $applePayReturnUrlResolver;
 
     #[Route(
         path: '/payplug/apple-pay/prepare/{tokenValue}',
