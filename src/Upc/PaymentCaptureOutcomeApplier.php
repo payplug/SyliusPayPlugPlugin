@@ -145,7 +145,7 @@ final class PaymentCaptureOutcomeApplier
         // run again if/when the webhook (e.g. NotifyHostedPaymentRequestHandler) eventually shows up.
         $responseBody = \json_decode($output->body, true);
         $execCode = \is_array($responseBody) ? ($responseBody['execCode'] ?? null) : null;
-        if (!\is_string($execCode)) {
+        if (!\is_array($responseBody) || !\is_string($execCode)) {
             $paymentRequest->setResponseData(['status' => $output->status]);
 
             return;
@@ -157,10 +157,37 @@ final class PaymentCaptureOutcomeApplier
 
         $responseData = ['status' => $output->status, 'outcome' => $outcome, 'exec_code' => $execCode];
         if (PaymentOutcome::FAILED === $outcome) {
-            $responseData['decline'] = PaymentDeclineDetails::fromBody($output->body)->toArray();
+            $responseData['decline'] = PaymentDeclineDetails::fromResponse($execCode, $responseBody)->toArray();
+            $this->logFailureOtherThanIssuerRefusal($payment, $execCode, $responseBody);
         }
         $paymentRequest->setResponseData($responseData);
 
         $this->orderStateMutator->apply(ResourceIdentifier::toString($payment->getId()), $outcome);
+    }
+
+    /**
+     * Ids, exec code and message only: the response body carries customer data.
+     *
+     * @param array<mixed> $responseBody
+     */
+    private function logFailureOtherThanIssuerRefusal(
+        PaymentInterface $payment,
+        string $execCode,
+        array $responseBody,
+    ): void {
+        if (PaymentDeclineDetails::isIssuerRefusal($execCode)) {
+            return;
+        }
+
+        $details = $payment->getDetails();
+        $message = $responseBody['message'] ?? null;
+
+        $this->logger->warning('[PayPlug][UPC] Payment not accepted for a reason other than a card issuer refusal.', [
+            'sylius_payment_id' => $payment->getId(),
+            'hosted_fields_payment_id' => $details['hosted_fields_payment_id'] ?? null,
+            'hosted_fields_operation_id' => $details['hosted_fields_operation_id'] ?? null,
+            'exec_code' => $execCode,
+            'message' => \is_string($message) ? $message : null,
+        ]);
     }
 }

@@ -288,7 +288,7 @@ final class CaptureHostedPaymentRequestHandlerTest extends TestCase
             'status' => 200,
             'outcome' => 'failed',
             'exec_code' => '4001',
-            'decline' => ['code' => '4001', 'reason' => 'Transaction refused.', 'retry_advice' => 'DO_NOT_RETRY'],
+            'decline' => ['reason' => 'Transaction refused.', 'retry_advice' => 'DO_NOT_RETRY'],
         ]);
         $this->orderStateMutator->expects(self::once())->method('apply')->with('42', PaymentOutcome::FAILED);
         $this->stateMachine->expects(self::once())->method('apply')

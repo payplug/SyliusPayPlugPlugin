@@ -6,11 +6,13 @@ namespace PayPlug\SyliusPayPlugPlugin\Upc;
 
 /**
  * Decline details of a Unified API payment creation response, read from a whitelist of its keys:
- * the rest of the body carries customer data.
+ * the rest of the body carries customer data. The reason is only read for a card issuer refusal
+ * (a 4xxx exec code); the message of any other failure (technical, functional or fraud check) is
+ * not meant for the storefront and stays in the server logs.
  */
 final class PaymentDeclineDetails
 {
-    private const CODE_KEY = 'execCode';
+    private const ISSUER_REFUSAL_EXEC_CODE_PATTERN = '/\A4[0-9]{3}\z/';
 
     private const REASON_KEY = 'message';
 
@@ -19,35 +21,35 @@ final class PaymentDeclineDetails
     private const ADVICE_ACTION_KEY = 'action';
 
     private function __construct(
-        private ?string $code,
         private ?string $reason,
         private ?string $retryAdvice,
     ) {
     }
 
-    public static function fromBody(string $body): self
+    /**
+     * @param array<mixed> $response the decoded payment creation response body
+     */
+    public static function fromResponse(string $execCode, array $response): self
     {
-        $data = \json_decode($body, true);
-        if (!\is_array($data)) {
-            return new self(null, null, null);
-        }
-
-        $advice = $data[self::ADVICE_KEY] ?? null;
+        $advice = $response[self::ADVICE_KEY] ?? null;
 
         return new self(
-            self::stringOrNull($data[self::CODE_KEY] ?? null),
-            self::stringOrNull($data[self::REASON_KEY] ?? null),
+            self::isIssuerRefusal($execCode) ? self::stringOrNull($response[self::REASON_KEY] ?? null) : null,
             self::stringOrNull(\is_array($advice) ? ($advice[self::ADVICE_ACTION_KEY] ?? null) : null),
         );
     }
 
+    public static function isIssuerRefusal(string $execCode): bool
+    {
+        return 1 === \preg_match(self::ISSUER_REFUSAL_EXEC_CODE_PATTERN, $execCode);
+    }
+
     /**
-     * @return array{code: ?string, reason: ?string, retry_advice: ?string}
+     * @return array{reason: ?string, retry_advice: ?string}
      */
     public function toArray(): array
     {
         return [
-            'code' => $this->code,
             'reason' => $this->reason,
             'retry_advice' => $this->retryAdvice,
         ];
