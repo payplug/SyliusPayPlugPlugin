@@ -79,10 +79,13 @@ class ApplePayPaymentProvider
         );
 
         $paymentData = $paymentDataObject->getArrayCopy();
-        $this->logger->notice('[Payplug] ApplePay payment data', ['data' => $paymentData]);
+        $this->logger->notice('[Payplug] ApplePay payment data', ['order_id' => $order->getId()]);
 
         $paymentResource = $this->applePayClient->createPayment($paymentData);
-        $this->logger->notice('[Payplug] ApplePay payment resource', ['payment' => (array) $paymentResource]);
+        $this->logger->notice('[Payplug] ApplePay payment resource', [
+            'order_id' => $order->getId(),
+            'payment_id' => $paymentResource->id,
+        ]);
 
         $details = $paymentData;
         $details['merchant_session'] = $paymentResource->payment_method['merchant_session'];
@@ -101,11 +104,11 @@ class ApplePayPaymentProvider
 
     public function patch(Request $request, OrderInterface $order): PaymentInterface
     {
-        $this->logger->notice('[Payplug] ApplePay payment patch', ['order' => $order]);
+        $this->logger->notice('[Payplug] ApplePay payment patch', ['order_id' => $order->getId()]);
         $lastPayment = $order->getLastPayment(PaymentInterface::STATE_NEW);
 
         if (!$lastPayment instanceof PaymentInterface) {
-            $this->logger->error('[Payplug] No new payment found for order', ['order' => $order]);
+            $this->logger->error('[Payplug] No new payment found for order', ['order_id' => $order->getId()]);
 
             throw new LogicException();
         }
@@ -120,7 +123,10 @@ class ApplePayPaymentProvider
         }
 
         $paymentResource = $this->applePayClient->retrieve($lastPayment->getDetails()['payment_id']);
-        $this->logger->notice('[Payplug] ApplePay payment resource', ['payment' => (array) $paymentResource]);
+        $this->logger->notice('[Payplug] ApplePay payment resource', [
+            'order_id' => $order->getId(),
+            'payment_id' => $paymentResource->id,
+        ]);
 
         try {
             $token = $request->request->all('token');
@@ -132,7 +138,6 @@ class ApplePayPaymentProvider
                 throw new \InvalidArgumentException('Missing token in request');
             }
 
-            $this->logger->notice('[Payplug] ApplePay payment token', ['token' => $token]);
             $data = [
                 'apple_pay' => [
                     'payment_token' => $token,
@@ -140,15 +145,18 @@ class ApplePayPaymentProvider
                 'metadata' => (array) $paymentResource->metadata,
             ];
 
-            $this->logger->notice('[Payplug] ApplePay sending update to Payplug', ['data' => $data]);
+            $this->logger->notice('[Payplug] ApplePay sending update to Payplug', ['payment_id' => $paymentResource->id]);
             /** @var Payment $response */
             $response = $paymentResource->update($data, $this->applePayClient->getConfiguration());
-            $this->logger->notice('[Payplug] ApplePay updated response from Payplug', ['response' => (array) $response]);
+            $this->logger->notice('[Payplug] ApplePay updated response from Payplug', [
+                'payment_id' => $response->id,
+                'is_paid' => $response->is_paid,
+            ]);
 
             if (!$response->is_paid) {
                 throw new PaymentNotCompletedException();
             }
-            $this->logger->notice('[Payplug] ApplePay payment update response is paid', ['response' => (array) $response]);
+            $this->logger->notice('[Payplug] ApplePay payment update response is paid', ['payment_id' => $response->id]);
 
             $details = $lastPayment->getDetails();
             $details['status'] = PaymentInterface::STATE_COMPLETED;
@@ -170,7 +178,10 @@ class ApplePayPaymentProvider
             try {
                 $paymentResource->abort($this->applePayClient->getConfiguration());
             } catch (\Throwable $throwable) {
-                $this->logger->error('[Payplug] ApplePay payment abort failed', ['payment' => $lastPayment, 'exception' => $throwable]);
+                $this->logger->error('[Payplug] ApplePay payment abort failed', [
+                    'payment_id' => $lastPayment->getId(),
+                    'exception' => $throwable,
+                ]);
             }
 
             throw new PaymentNotCompletedException();
@@ -181,7 +192,7 @@ class ApplePayPaymentProvider
     {
         $lastPayment = $order->getLastPayment(PaymentInterface::STATE_NEW);
         if (!$lastPayment instanceof PaymentInterface) {
-            $this->logger->error('[Payplug] No new payment found for order during cancel', ['order' => $order]);
+            $this->logger->error('[Payplug] No new payment found for order during cancel', ['order_id' => $order->getId()]);
 
             return;
         }

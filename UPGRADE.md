@@ -320,6 +320,31 @@ For anyone extending the plugin:
 | Cancel URL of the redirect payment methods | `<after-pay URL>?status=canceled` instead of `<after-pay URL>?&status=canceled`, read the same way |
 | `Provider\PaymentTokenProvider` | removed, it was not used |
 
+# Apple Pay routes (PRE-3958)
+
+The three Apple Pay routes now identify the order by its token (`tokenValue`) instead of its id, as
+the Sylius order page does. Their names and HTTP methods are unchanged:
+
+| Route | Before | Now |
+| --- | --- | --- |
+| `payplug_shop_checkout_apple_prepare` | `/payplug/apple-pay/prepare/{id}` | `/payplug/apple-pay/prepare/{tokenValue}` |
+| `payplug_shop_checkout_apple_confirm` | `/payplug/apple-pay/complete/{id}` | `/payplug/apple-pay/complete/{tokenValue}` |
+| `payplug_shop_checkout_apple_cancel` | `/payplug/apple-pay/cancel/{id}` | `/payplug/apple-pay/cancel/{tokenValue}` |
+
+On a channel with an enabled Apple Pay payment method, a token is now assigned to the cart when the
+payment step is displayed, instead of when the order is placed.
+
+What to do on upgrade:
+
+- **If your theme overrides `@PayPlugSyliusPayPlugPlugin/shop/select_payment/_apple_pay.html.twig`**,
+  generate the three routes with `{'tokenValue': order.tokenValue}` instead of `{'id': order.id}`:
+  the old parameter no longer matches the routes and the page fails to render.
+- If your own code calls these routes, pass the order token instead of the order id.
+
+The three routes also refuse an order that is already paid: `complete` and `cancel` answer with
+their usual JSON failure, whose `data.returnUrl` is the order page, or the front `return_url` with
+`payplug_status=failed` when one is given.
+
 # Upgrading from 1.0.0
 
 1. Skip the faulty migration
