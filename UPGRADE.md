@@ -194,7 +194,8 @@ What to do on upgrade:
 
 The three routes also refuse an order that is already paid, with their usual JSON failure
 (`success: false`, 200 for `prepare` and `cancel`, 400 for `complete`), whose `data.returnUrl` is the
-order page. A failed `complete` no longer returns the exception message in `data.message`.
+order page, or the front `return_url` with `payplug_status=failed` when one is given. A failed
+`complete` no longer returns the exception message in `data.message`.
 
 # Apple Pay routes: POST only (PRE-3980)
 

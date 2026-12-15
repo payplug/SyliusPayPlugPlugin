@@ -7,6 +7,9 @@ namespace Tests\PayPlug\SyliusPayPlugPlugin\PHPUnit\Controller;
 use Doctrine\Persistence\ObjectManager;
 use PayPlug\SyliusPayPlugPlugin\Controller\OrderController;
 use PayPlug\SyliusPayPlugPlugin\Provider\Payment\ApplePayPaymentProvider;
+use PayPlug\SyliusPayPlugPlugin\Url\ApplePayReturnUrlResolver;
+use PayPlug\SyliusPayPlugPlugin\Url\FrontUrlResolver;
+use PayPlug\SyliusPayPlugPlugin\Url\FrontUrlValidator;
 use PHPUnit\Framework\MockObject\MockObject;
 use Sylius\Abstraction\StateMachine\StateMachineInterface;
 use Sylius\Bundle\ResourceBundle\Controller\AuthorizationCheckerInterface;
@@ -71,6 +74,8 @@ final class OrderControllerApplePayTest extends KernelTestCase
     private const ORDER_TOKEN = 'the-order-token';
 
     private const APPLE_TOKEN_DATA = 'APPLE_PAYMENT_DATA_BLOB';
+
+    private const FRONT_RETURN_URL = 'https://front.test/apple-pay/return';
 
     private const ACTIONS = [
         'prepare' => ['payplug_shop_checkout_apple_prepare', 'initiateApplePaySessionAction'],
@@ -160,6 +165,9 @@ final class OrderControllerApplePayTest extends KernelTestCase
         );
         $this->controller->stateMachineAbstraction = $this->stateMachine;
         $this->controller->applePayPaymentProvider = $this->applePayPaymentProvider;
+        $this->controller->applePayReturnUrlResolver = new ApplePayReturnUrlResolver(
+            new FrontUrlResolver(new FrontUrlValidator(['WEB_FR' => ['https://front.test/']])),
+        );
         $this->lockStore = new InMemoryStore();
         $controllerLocks = &$this->controllerLocks;
         $this->controller->lockFactory = new class($this->lockStore, $controllerLocks) extends LockFactory {
@@ -695,9 +703,58 @@ final class OrderControllerApplePayTest extends KernelTestCase
     }
 
     /**
+     * The front URL check comes before any lookup of the payment: an off-allowlist URL is refused,
+     * and only the field and the reason are logged.
+     *
+     * @dataProvider actions
+     */
+    public function testAnOffAllowlistReturnUrl_isRefusedAndLogsOnlyTheReason(string $action): void
+    {
+        $this->givenOrder($this->order(OrderPaymentStates::STATE_AWAITING_PAYMENT));
+        $this->expectNoSideEffect();
+
+        $response = $this->controller->{self::ACTIONS[$action][1]}(
+            $this->request($action, self::ORDER_TOKEN, ['return_url' => 'https://front.test.evil.com/' . self::ORDER_TOKEN]),
+        );
+
+        self::assertInstanceOf(JsonResponse::class, $response);
+        self::assertSame(400, $response->getStatusCode());
+        self::assertSame(['success' => false, 'data' => ['errors' => 'invalid_return_url']], $this->json($response));
+        $warnings = $this->logger->recordsWithLevel('warning');
+        self::assertCount(1, $warnings);
+        self::assertSame(['field' => 'return_url', 'reason' => 'not_allowed'], $warnings[0]['context']);
+        $this->assertNoLogHoldsTheOrderToken();
+    }
+
+    /**
+     * @dataProvider paidOrderFailureStatusCodes
+     */
+    public function testPaidOrder_withAFrontReturnUrl_sendsTheShopperThereAsFailed(
+        string $action,
+        int $statusCode,
+    ): void {
+        $this->givenOrder($this->order(OrderPaymentStates::STATE_PAID, OrderInterface::STATE_NEW));
+        $this->expectNoSideEffect();
+
+        $request = $this->request($action, self::ORDER_TOKEN, ['return_url' => self::FRONT_RETURN_URL]);
+        $response = $this->controller->{self::ACTIONS[$action][1]}($request);
+
+        self::assertInstanceOf(JsonResponse::class, $response);
+        self::assertSame($statusCode, $response->getStatusCode());
+        self::assertSame([
+            'success' => false,
+            'data' => [
+                'returnUrl' => self::FRONT_RETURN_URL . '?payplug_status=failed',
+                'responseToApple' => ['status' => 0],
+            ],
+        ], $this->json($response));
+        self::assertSame([], $request->getSession()->getFlashBag()->peekAll());
+    }
+
+    /**
      * @return iterable<string, array{string, int}>
      */
-    public static function failures(): iterable
+    public static function frontUrlFailures(): iterable
     {
         yield 'prepare' => ['prepare', 200];
         yield 'complete' => ['complete', 400];
@@ -705,9 +762,9 @@ final class OrderControllerApplePayTest extends KernelTestCase
     }
 
     /**
-     * @dataProvider failures
+     * @dataProvider frontUrlFailures
      */
-    public function testAFailure_logsNeitherTheTokensNorThePayload(
+    public function testAFailureWithAFrontReturnUrl_logsNeitherTheTokensNorThePayload(
         string $action,
         int $statusCode,
     ): void {
@@ -717,16 +774,27 @@ final class OrderControllerApplePayTest extends KernelTestCase
         $this->applePayPaymentProvider->method('patch')->willThrowException($failure);
         $this->resourceUpdateHandler->method('handle')->willThrowException($failure);
 
-        $response = $this->call($action, self::ORDER_TOKEN);
+        $response = $this->call($action, self::ORDER_TOKEN, ['return_url' => self::FRONT_RETURN_URL]);
 
         self::assertSame($statusCode, $response->getStatusCode());
         self::assertFalse($this->json($response)['success']);
-        self::assertSame(
-            '/sylius_shop_order_show?tokenValue=' . self::ORDER_TOKEN . '&_locale=fr_FR',
-            $this->json($response)['data']['returnUrl'],
-        );
+        self::assertSame(self::FRONT_RETURN_URL . '?payplug_status=failed', $this->json($response)['data']['returnUrl']);
         self::assertNotEmpty($this->logger->recordsWithLevel('error'));
         $this->assertNoLogHoldsTheOrderToken();
+    }
+
+    public function testACancelWithAFrontCancelUrl_sendsTheShopperThereWithoutLogging(): void
+    {
+        $this->givenOrder($this->order(OrderPaymentStates::STATE_AWAITING_PAYMENT, OrderInterface::STATE_NEW));
+        $this->applePayPaymentProvider->expects(self::once())->method('cancel');
+
+        $response = $this->call('cancel', self::ORDER_TOKEN, [
+            'return_url' => self::FRONT_RETURN_URL,
+            'cancel_url' => 'https://front.test/apple-pay/cancel',
+        ]);
+
+        self::assertSame('https://front.test/apple-pay/cancel?payplug_status=canceled', $this->json($response)['data']['returnUrl']);
+        self::assertSame([], $this->logger->records);
     }
 
     /**
