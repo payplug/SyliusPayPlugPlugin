@@ -8,6 +8,7 @@ use Doctrine\Persistence\ManagerRegistry;
 use PayPlug\SyliusPayPlugPlugin\Command\CaptureHostedPaymentRequest;
 use PayPlug\SyliusPayPlugPlugin\Command\Handler\CaptureHostedPaymentRequestHandler;
 use PayPlug\SyliusPayPlugPlugin\Entity\Card;
+use PayPlug\SyliusPayPlugPlugin\PaymentRequest\CheckoutSessionReader;
 use PayPlug\SyliusPayPlugPlugin\Upc\OperationStatusFetcherInterface;
 use PayPlug\SyliusPayPlugPlugin\Upc\OrderAddressDtoCreator;
 use PayPlug\SyliusPayPlugPlugin\Upc\PaymentCaptureContextBuilder;
@@ -90,7 +91,7 @@ final class CaptureHostedPaymentRequestHandlerTest extends TestCase
             $this->unifiedApiPaymentCreator,
             $this->operationStatusFetcher,
             new PaymentCaptureContextBuilder($this->urlGenerator, $this->afterPayUrlProvider, new OrderAddressDtoCreator(), $this->requestStack),
-            new PaymentCaptureOutcomeApplier($this->logger, $this->stateMachine, $this->orderStateMutator, $this->requestStack),
+            new PaymentCaptureOutcomeApplier($this->logger, $this->stateMachine, $this->orderStateMutator, new CheckoutSessionReader($this->requestStack)),
             new PayplugCardPersister($this->payplugCardFactory, $this->payplugCardRepository, $this->managerRegistry),
             $this->logger,
         );

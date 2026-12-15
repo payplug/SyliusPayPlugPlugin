@@ -13,7 +13,9 @@ use libphonenumber\PhoneNumberType;
 use libphonenumber\PhoneNumberUtil as PhoneNumberUtil;
 use PayPlug\SyliusPayPlugPlugin\Checker\CanSaveCardCheckerInterface;
 use PayPlug\SyliusPayPlugPlugin\Checker\PayplugFeatureChecker;
+use PayPlug\SyliusPayPlugPlugin\Checker\SavedCardAccessChecker;
 use PayPlug\SyliusPayPlugPlugin\Entity\Card;
+use PayPlug\SyliusPayPlugPlugin\Exception\InvalidPaymentRequestPayloadException;
 use PayPlug\SyliusPayPlugPlugin\Gateway\AmericanExpressGatewayFactory;
 use PayPlug\SyliusPayPlugPlugin\Gateway\ApplePayGatewayFactory;
 use PayPlug\SyliusPayPlugPlugin\Gateway\BancontactGatewayFactory;
@@ -21,6 +23,9 @@ use PayPlug\SyliusPayPlugPlugin\Gateway\OneyGatewayFactory;
 use PayPlug\SyliusPayPlugPlugin\Gateway\PayPlugGatewayFactory;
 use PayPlug\SyliusPayPlugPlugin\Gateway\ScalapayGatewayFactory;
 use PayPlug\SyliusPayPlugPlugin\Gateway\WeroGatewayFactory;
+use PayPlug\SyliusPayPlugPlugin\PaymentRequest\CheckoutSessionReader;
+use PayPlug\SyliusPayPlugPlugin\PaymentRequest\PaymentRequestPayload;
+use PayPlug\SyliusPayPlugPlugin\PaymentRequest\PaymentRequestPayloadReader;
 use PayPlug\SyliusPayPlugPlugin\Upc\CustomerTitleResolver;
 use PayPlug\SyliusPayPlugPlugin\Upc\PhoneRegionResolver;
 use Sylius\Component\Core\Model\AddressInterface;
@@ -29,8 +34,6 @@ use Sylius\Component\Core\Model\OrderInterface;
 use Sylius\Component\Core\Model\PaymentInterface;
 use Sylius\Component\Core\Model\PaymentMethodInterface;
 use Sylius\Component\Core\Model\Shipment;
-use Sylius\Component\Resource\Repository\RepositoryInterface;
-use Symfony\Component\HttpFoundation\RequestStack;
 use Symfony\Component\Routing\Generator\UrlGeneratorInterface;
 
 class PayPlugPaymentDataCreator
@@ -39,18 +42,27 @@ class PayPlugPaymentDataCreator
 
     private const DELIVERY_TYPE_NEW = 'NEW';
 
+    private const ONEY_DEFAULT_CHOICE = 'oney_x3_with_fees';
+
     public function __construct(
         private CanSaveCardCheckerInterface $canSaveCardChecker,
-        private RepositoryInterface $payplugCardRepository,
-        private RequestStack $requestStack,
+        private SavedCardAccessChecker $savedCardAccessChecker,
+        private CheckoutSessionReader $checkoutSession,
         private PayplugFeatureChecker $payplugFeatureChecker,
         private UrlGeneratorInterface $urlGenerator,
     ) {
     }
 
+    /**
+     * The shopper's choices come from $payload when given (payment requests), or else from the
+     * checkout session (Twig).
+     *
+     * @throws InvalidPaymentRequestPayloadException when a choice is missing or cannot be used
+     */
     public function create(
         PaymentInterface $payment,
         array $context = [],
+        ?PaymentRequestPayload $payload = null,
     ): ArrayObject {
         /** @var OrderInterface $order */
         $order = $payment->getOrder();
@@ -95,12 +107,12 @@ class PayPlugPaymentDataCreator
             $paymentMethod instanceof PaymentMethodInterface
         ) {
             $details['allow_save_card'] = false;
-            $details = $this->alterPayPlugDetailsForOneClick($paymentMethod, $details);
+            $details = $this->alterPayPlugDetailsForOneClick($paymentMethod, $order, $details, $payload?->payplugCardChoice);
             $details = $this->alterPayPlugDetailsForDeferredCapture($paymentMethod, $details);
         }
 
         if (OneyGatewayFactory::FACTORY_NAME === $gatewayFactoryName) {
-            $details = $this->alterOneyDetails($details);
+            $details = $this->alterOneyDetails($details, $payload?->oneyPaymentChoice);
             $details->offsetSet('payment_context', $this->getCartContext($order));
         }
 
@@ -247,34 +259,51 @@ class PayPlugPaymentDataCreator
 
     private function alterPayPlugDetailsForOneClick(
         PaymentMethodInterface $paymentMethod,
+        OrderInterface $order,
         ArrayObject $details,
+        ?string $payloadCardId,
     ): ArrayObject {
+        // No customer context here (a worker may handle the payment request): the payload card is
+        // checked against the order's customer.
+        if (null !== $payloadCardId && PayPlugGatewayFactory::CARD_CHOICE_OTHER !== $payloadCardId) {
+            $card = $this->savedCardAccessChecker->getUsableCard($payloadCardId, SavedCardAccessChecker::payingCustomer($order), $paymentMethod);
+            $details['payment_method'] = $card->getExternalId();
+            $details['initiator'] = 'PAYER';
+
+            return $details;
+        }
+
         if (!$this->canSaveCardChecker->isAllowed($paymentMethod)) {
             return $details;
         }
 
-        /** @var string|null $cardId */
-        $cardId = $this->requestStack->getSession()->get('payplug_payment_method');
+        return $this->alterPayPlugDetailsForCardChoice(
+            $paymentMethod,
+            $order,
+            $details,
+            $payloadCardId ?? $this->checkoutSession->get('payplug_payment_method'),
+        );
+    }
 
-        if (
-            (null === $cardId || PayPlugGatewayFactory::CARD_CHOICE_OTHER === $cardId) && $this->canSaveCardChecker->isAllowed(
-                $paymentMethod,
-            )
-        ) {
+    private function alterPayPlugDetailsForCardChoice(
+        PaymentMethodInterface $paymentMethod,
+        OrderInterface $order,
+        ArrayObject $details,
+        mixed $cardId,
+    ): ArrayObject {
+        if (null === $cardId || PayPlugGatewayFactory::CARD_CHOICE_OTHER === $cardId) {
             $details['allow_save_card'] = true;
 
             return $details;
         }
 
-        if (null === $cardId) {
-            return $details;
-        }
-
-        $card = $this->payplugCardRepository->find($cardId);
+        $card = $this->savedCardAccessChecker->findCard($cardId);
 
         if (!$card instanceof Card) {
             return $details;
         }
+
+        $this->savedCardAccessChecker->assertUsable($card, SavedCardAccessChecker::payingCustomer($order), $paymentMethod);
 
         $details['payment_method'] = $card->getExternalId();
         $details['initiator'] = 'PAYER';
@@ -296,9 +325,9 @@ class PayPlugPaymentDataCreator
         return $details;
     }
 
-    private function alterOneyDetails(ArrayObject $details): ArrayObject
+    private function alterOneyDetails(ArrayObject $details, ?string $payloadChoice): ArrayObject
     {
-        $details['payment_method'] = $this->requestStack->getSession()->get('oney_payment_method', 'oney_x3_with_fees');
+        $details['payment_method'] = $payloadChoice ?? $this->getSessionOneyChoice();
         $details['auto_capture'] = true;
         $details['authorized_amount'] = $details['amount'];
         unset($details['amount']);
@@ -316,6 +345,22 @@ class PayPlugPaymentDataCreator
         $details['shipping'] = $shipping;
 
         return $details;
+    }
+
+    /**
+     * The x3 default only applies to a Twig checkout whose session holds no choice: without a
+     * session (Shop API, worker) nothing tells which installments the shopper wants.
+     */
+    private function getSessionOneyChoice(): mixed
+    {
+        if (!$this->checkoutSession->isAvailable()) {
+            throw InvalidPaymentRequestPayloadException::single(
+                InvalidPaymentRequestPayloadException::ONEY_CHOICE_REQUIRED,
+                'payload.' . PaymentRequestPayloadReader::ONEY_CHOICE_KEY,
+            );
+        }
+
+        return $this->checkoutSession->get('oney_payment_method', self::ONEY_DEFAULT_CHOICE);
     }
 
     private function getCartContext(OrderInterface $order): array

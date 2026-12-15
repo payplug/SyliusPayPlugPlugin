@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace Tests\PayPlug\SyliusPayPlugPlugin\PHPUnit\Upc;
 
 use PayPlug\SyliusPayPlugPlugin\Command\PaymentCaptureFlow;
+use PayPlug\SyliusPayPlugPlugin\Exception\InvalidPaymentRequestPayloadException;
+use PayPlug\SyliusPayPlugPlugin\PaymentRequest\CheckoutSessionReader;
 use PayPlug\SyliusPayPlugPlugin\Upc\AuthorizationDetails;
 use PayPlug\SyliusPayPlugPlugin\Upc\PaymentCaptureOutcomeApplier;
 use PayplugUnifiedCore\Contracts\IOrderStateMutator;
@@ -17,6 +19,8 @@ use Sylius\Abstraction\StateMachine\StateMachineInterface;
 use Sylius\Component\Core\Model\PaymentInterface;
 use Sylius\Component\Payment\Model\PaymentRequestInterface;
 use Sylius\Component\Payment\PaymentRequestTransitions;
+use Symfony\Bundle\SecurityBundle\Security;
+use Symfony\Bundle\SecurityBundle\Security\FirewallConfig;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\RequestStack;
 use Symfony\Component\HttpFoundation\Session\Session;
@@ -55,13 +59,13 @@ final class PaymentCaptureOutcomeApplierTest extends TestCase
         $this->applier = $this->createApplier($this->requestStack);
     }
 
-    private function createApplier(RequestStack $requestStack): PaymentCaptureOutcomeApplier
+    private function createApplier(RequestStack $requestStack, ?Security $security = null): PaymentCaptureOutcomeApplier
     {
         return new PaymentCaptureOutcomeApplier(
             $this->logger,
             $this->stateMachine,
             $this->orderStateMutator,
-            $requestStack,
+            new CheckoutSessionReader($requestStack, $security),
         );
     }
 
@@ -131,6 +135,44 @@ final class PaymentCaptureOutcomeApplierTest extends TestCase
         );
     }
 
+    /**
+     * @dataProvider statelessRequests
+     */
+    public function testFailPaymentRequest_onAStatelessRequest_touchesNoSessionAndStillFailsThePaymentRequest(
+        bool $statelessAttribute,
+        bool $statelessFirewall,
+    ): void {
+        $request = new Request();
+        $request->setSession(new Session(new MockArraySessionStorage(), usageReporter: static function (): void {
+            throw new \LogicException('Session used on a stateless request.');
+        }));
+        $request->attributes->set('_stateless', $statelessAttribute);
+        $requestStack = new RequestStack();
+        $requestStack->push($request);
+        $security = $this->createMock(Security::class);
+        $security->method('getFirewallConfig')->willReturn(new FirewallConfig('api_shop', 'user_checker', stateless: $statelessFirewall));
+        $paymentRequest = $this->createMock(PaymentRequestInterface::class);
+
+        $this->stateMachine->expects(self::once())->method('apply')
+            ->with($paymentRequest, PaymentRequestTransitions::GRAPH, PaymentRequestTransitions::TRANSITION_FAIL);
+
+        $this->createApplier($requestStack, $security)->failPaymentRequest(
+            $paymentRequest,
+            $this->createMock(PaymentInterface::class),
+            InvalidPaymentRequestPayloadException::single(InvalidPaymentRequestPayloadException::CARD_NOT_AVAILABLE, 'payload.payplug_card_choice'),
+            PaymentCaptureFlow::Alias,
+        );
+    }
+
+    /**
+     * @return iterable<string, array{0: bool, 1: bool}>
+     */
+    public static function statelessRequests(): iterable
+    {
+        yield 'stateless firewall (api_shop)' => [false, true];
+        yield 'request declared stateless' => [true, false];
+    }
+
     public function testFailPaymentRequest_logsSetsResponseDataAndAppliesFailTransition(): void
     {
         $payment = $this->createMock(PaymentInterface::class);
@@ -144,6 +186,29 @@ final class PaymentCaptureOutcomeApplierTest extends TestCase
             ->with($paymentRequest, PaymentRequestTransitions::GRAPH, PaymentRequestTransitions::TRANSITION_FAIL);
 
         $this->applier->failPaymentRequest($paymentRequest, $payment, new \LogicException('boom'), PaymentCaptureFlow::Hosted);
+    }
+
+    public function testFailPaymentRequest_withAnInvalidPayload_recordsTheCodesAndLogsAWarningOnly(): void
+    {
+        $paymentRequest = $this->createMock(PaymentRequestInterface::class);
+        $paymentRequest->expects(self::once())->method('setResponseData')->with([
+            'error' => 'payload.card_requires_customer',
+            'violations' => [['code' => 'payload.card_requires_customer', 'path' => 'payload.payplug_card_choice']],
+        ]);
+        $this->logger->expects(self::never())->method('error');
+        $this->logger->expects(self::once())->method('warning')->with(
+            self::anything(),
+            self::callback(static fn (array $context): bool => ['payload.card_requires_customer'] === $context['codes']),
+        );
+        $this->stateMachine->expects(self::once())->method('apply')
+            ->with($paymentRequest, PaymentRequestTransitions::GRAPH, PaymentRequestTransitions::TRANSITION_FAIL);
+
+        $this->applier->failPaymentRequest(
+            $paymentRequest,
+            $this->createMock(PaymentInterface::class),
+            InvalidPaymentRequestPayloadException::single(InvalidPaymentRequestPayloadException::CARD_REQUIRES_CUSTOMER, 'payload.payplug_card_choice'),
+            PaymentCaptureFlow::Alias,
+        );
     }
 
     public function testApplyOutcome_withRedirectHtml_storesItAndNeverAppliesOrderStateMutator(): void

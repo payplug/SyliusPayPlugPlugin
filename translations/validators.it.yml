@@ -72,3 +72,11 @@ payplug_sylius_payplug_plugin:
     scalapay_widget:
         amount_selector_required: Inserisci il selettore CSS dell'importo mostrato in questa pagina.
         invalid_amount_selector: "Inserisci un selettore CSS valido, ad esempio #product-price."
+    payload:
+        invalid_type: Il payload deve essere un oggetto JSON.
+        unknown_key: Questa chiave non è accettata per questo metodo di pagamento.
+        invalid_value: Questo valore non è accettato.
+        too_long: Questo valore è troppo lungo.
+        oney_choice_required: Scegli il pagamento rateale Oney.
+        card_not_available: Questa carta salvata non può essere utilizzata per questo pagamento.
+        card_requires_customer: Accedi per pagare con una carta salvata.

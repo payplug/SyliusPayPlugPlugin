@@ -8,6 +8,7 @@ use Doctrine\ORM\EntityManagerInterface;
 use PayPlug\SyliusPayPlugPlugin\ApiClient\PayPlugApiClientFactoryInterface;
 use PayPlug\SyliusPayPlugPlugin\ApiClient\PayPlugApiClientInterface;
 use PayPlug\SyliusPayPlugPlugin\Creator\PayPlugPaymentDataCreator;
+use PayPlug\SyliusPayPlugPlugin\Exception\InvalidPaymentRequestPayloadException;
 use PayPlug\SyliusPayPlugPlugin\Gateway\PayPlugGatewayFactory;
 use Psr\Log\LoggerInterface;
 use Sylius\Component\Core\Model\OrderInterface;
@@ -73,7 +74,15 @@ final class IntegratedPaymentController extends AbstractController
         $paymentMethod = $this->resolvePaymentMethod($paymentMethodId, $order);
         $payment->setMethod($paymentMethod);
 
-        $paymentData = $this->paymentDataCreator->create($payment);
+        try {
+            $paymentData = $this->paymentDataCreator->create($payment);
+        } catch (InvalidPaymentRequestPayloadException $exception) {
+            $this->logger->warning('[PayPlug] Integrated Payment refused: the selected saved card cannot be used.', [
+                'codes' => array_column($exception->getViolations(), 'code'),
+            ]);
+
+            return new JsonResponse(['error' => $exception->getViolationCode()], Response::HTTP_UNPROCESSABLE_ENTITY);
+        }
         // Mandatory
         $paymentData['integration'] = PayPlugApiClientInterface::INTEGRATED_PAYMENT_INTEGRATION;
         $this->logger->debug('Payplug Payment data for creation', $paymentData->getArrayCopy());

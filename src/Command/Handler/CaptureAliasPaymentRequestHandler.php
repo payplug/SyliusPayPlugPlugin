@@ -4,9 +4,11 @@ declare(strict_types=1);
 
 namespace PayPlug\SyliusPayPlugPlugin\Command\Handler;
 
+use PayPlug\SyliusPayPlugPlugin\Checker\SavedCardAccessChecker;
 use PayPlug\SyliusPayPlugPlugin\Command\CaptureAliasPaymentRequest;
 use PayPlug\SyliusPayPlugPlugin\Command\PaymentCaptureFlow;
 use PayPlug\SyliusPayPlugPlugin\Entity\Card;
+use PayPlug\SyliusPayPlugPlugin\Exception\InvalidPaymentRequestPayloadException;
 use PayPlug\SyliusPayPlugPlugin\Resolver\SelectedCardResolver;
 use PayPlug\SyliusPayPlugPlugin\Upc\AuthorizationDetails;
 use PayPlug\SyliusPayPlugPlugin\Upc\PaymentCaptureContextBuilder;
@@ -37,6 +39,7 @@ final class CaptureAliasPaymentRequestHandler
         private StateMachineInterface $stateMachine,
         private UnifiedApiPaymentCreatorInterface $unifiedApiPaymentCreator,
         private SelectedCardResolver $selectedCardResolver,
+        private SavedCardAccessChecker $savedCardAccessChecker,
         private PaymentCaptureContextBuilder $contextBuilder,
         private PaymentCaptureOutcomeApplier $outcomeApplier,
     ) {
@@ -51,7 +54,7 @@ final class CaptureAliasPaymentRequestHandler
         try {
             $method = $this->contextBuilder->resolvePaymentMethod($payment);
 
-            $card = $this->selectedCardResolver->resolve();
+            $card = $this->selectedCardResolver->resolve($paymentRequest);
             if (null === $card) {
                 throw new \LogicException('No saved card alias selected for the payment.');
             }
@@ -63,7 +66,7 @@ final class CaptureAliasPaymentRequestHandler
             $dto = $this->buildPaymentDto($common, $card, $order);
 
             $output = $this->unifiedApiPaymentCreator->createPayment($dto, $method);
-        } catch (ApiException | InvalidPaymentException | \LogicException $e) {
+        } catch (ApiException | InvalidPaymentException | InvalidPaymentRequestPayloadException | \LogicException $e) {
             $this->outcomeApplier->failPaymentRequest($paymentRequest, $payment, $e, PaymentCaptureFlow::Alias);
 
             return;
@@ -90,7 +93,7 @@ final class CaptureAliasPaymentRequestHandler
         ?OrderInterface $order,
         PaymentMethodInterface $method,
     ): OrderInterface {
-        if (null === $order || $card->getCustomer() !== $order->getCustomer() || $card->getPaymentMethod() !== $method) {
+        if (null === $order || !$this->savedCardAccessChecker->isUsable($card, $order->getCustomer(), $method)) {
             throw new \LogicException('Selected card does not belong to the paying customer or payment method.');
         }
 
