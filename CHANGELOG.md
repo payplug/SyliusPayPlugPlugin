@@ -165,6 +165,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The PayPlug migrations run on PostgreSQL: they stopped at the first one, so no PayPlug table was
   created. On MySQL and MariaDB they create the same tables as before, and an already migrated
   database has no new migration to run
+- Apple Pay no longer writes the Apple payment token, the order token, the PayPlug payment or the
+  shopper's details to the logs, only order and payment identifiers; a failed Apple Pay session now
+  logs its cause
+- The Apple Pay routes identify the order by its token instead of its id, like the Sylius order
+  page, and refuse an order that is already paid with their usual JSON failure; a failed Apple Pay
+  payment no longer sends the error message to the browser (see [UPGRADE.md](UPGRADE.md))
 
 ### Breaking changes for anyone extending the plugin
 
@@ -176,6 +182,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 | `AbstractGatewayConfigurationType::__construct()` — `$gatewayConfigRepository` and `$requestStack` dropped | translator only |
 | `shouldValidateBaseCurrency()` / `baseCurrencyViolationMessage()` — `protected` → `public`, now take the **mapped** config | same hooks, new visibility/shape |
 | `$gatewayFactoryName` property on the 8 configuration types | no longer read; the factory name comes off the gateway config |
+| Routes `payplug_shop_checkout_apple_prepare`, `payplug_shop_checkout_apple_confirm`, `payplug_shop_checkout_apple_cancel` — parameter `id` | parameter `tokenValue` (the order token) |
 | Translation key `form.only_one_gateway_allowed` | `form.gateway_channel_conflict` (`%channel%`, `%payment_method%`) |
 | Injecting `PayplugUnifiedCore\Contracts\IConfigurationRepository` (its service alias is gone) | `ScopedConfigurationRepositoryInterface`, scoped per payment method |
 | `PaymentMethodRepositoryInterface::findOneByGatewayName()` — **deprecated**, returns an arbitrary config when several share a factory name | `findOneEnabledByGatewayNameAndChannel($factoryName, $channel)` |
