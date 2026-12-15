@@ -29,7 +29,6 @@ use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\HttpKernel\Attribute\AsController;
 use Symfony\Component\HttpKernel\Exception\HttpException;
 use Symfony\Component\Lock\LockFactory;
-use Symfony\Component\Lock\LockInterface;
 use Symfony\Component\Routing\Attribute\Route;
 use Symfony\Contracts\Service\Attribute\Required;
 use Webmozart\Assert\Assert;
@@ -79,6 +78,10 @@ final class OrderController extends BaseOrderController
 
         if ($this->isPaid($resource)) {
             return $this->paidOrderResponse($resource, Response::HTTP_OK);
+        }
+
+        if ($this->isPaid($resource)) {
+            return $this->paidOrderResponse($frontUrls, $resource, Response::HTTP_OK);
         }
 
         return $this->preUpdateResponse($configuration, $resource) ??
@@ -147,6 +150,19 @@ final class OrderController extends BaseOrderController
     ): Response {
         if ($this->isPaid($order)) {
             return $this->paidOrderResponse($order, Response::HTTP_BAD_REQUEST);
+        }
+
+        return $this->confirmUnlessPaid($request, $configuration, $order, $frontUrls);
+    }
+
+    private function confirmUnlessPaid(
+        Request $request,
+        RequestConfiguration $configuration,
+        OrderInterface $order,
+        FrontReturnUrls $frontUrls,
+    ): Response {
+        if ($this->isPaid($order)) {
+            return $this->paidOrderResponse($frontUrls, $order, Response::HTTP_BAD_REQUEST);
         }
 
         return $this->preUpdateResponse($configuration, $order) ??
@@ -228,6 +244,19 @@ final class OrderController extends BaseOrderController
     ): Response {
         if ($this->isPaid($resource)) {
             return $this->paidOrderResponse($resource, Response::HTTP_OK);
+        }
+
+        return $this->cancelUnlessPaid($request, $configuration, $resource, $frontUrls);
+    }
+
+    private function cancelUnlessPaid(
+        Request $request,
+        RequestConfiguration $configuration,
+        OrderInterface $resource,
+        FrontReturnUrls $frontUrls,
+    ): Response {
+        if ($this->isPaid($resource)) {
+            return $this->paidOrderResponse($frontUrls, $resource, Response::HTTP_OK);
         }
 
         $lock = $this->lockFactory->createLock('apple_pay_cancel' . $resource->getId());
