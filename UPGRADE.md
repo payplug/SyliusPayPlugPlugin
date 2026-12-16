@@ -167,6 +167,35 @@ For anyone extending the plugin:
 | `templates/shared/form/select_payment/payment/choice.html.twig` | renders, for each payment method, the hookables of `sylius_shop.shared.form.select_payment.payment.choice.<factory_name>` together with those of `choice`, ordered by priority (the Scalapay widget, priority -100, comes after the payment card, `details` at 0), and adds `parent_form` to the `form` and `method` context. This is what the Sylius template does from 2.0.8; on Sylius 2.0.0 to 2.0.7 it is an addition |
 | Hooks of your own on `sylius_shop.shared.form.select_payment.payment.choice.<factory_name>` | are now rendered by the plugin template, on every supported Sylius version |
 
+# Apple Pay routes (PRE-3958)
+
+The three Apple Pay routes now identify the order by its token (`tokenValue`) instead of its id, as
+the Sylius order page does. Their names and HTTP methods are unchanged:
+
+| Route | Before | Now |
+| --- | --- | --- |
+| `payplug_shop_checkout_apple_prepare` | `/payplug/apple-pay/prepare/{id}` | `/payplug/apple-pay/prepare/{tokenValue}` |
+| `payplug_shop_checkout_apple_confirm` | `/payplug/apple-pay/complete/{id}` | `/payplug/apple-pay/complete/{tokenValue}` |
+| `payplug_shop_checkout_apple_cancel` | `/payplug/apple-pay/cancel/{id}` | `/payplug/apple-pay/cancel/{tokenValue}` |
+
+Access to the three routes is granted to whoever holds the order token (a bearer token, as on
+`sylius_shop_order_show`); it is not tied to the logged-in customer. A caller without the order
+token, logged in or not, gets a 404 and nothing is changed.
+
+On a channel with an enabled Apple Pay payment method, a token is now assigned to the cart when the
+payment step is displayed, instead of when the order is placed.
+
+What to do on upgrade:
+
+- **If your theme overrides `@PayPlugSyliusPayPlugPlugin/shop/select_payment/_apple_pay.html.twig`**,
+  generate the three routes with `{'tokenValue': order.tokenValue}` instead of `{'id': order.id}`:
+  the old parameter no longer matches the routes and the page fails to render.
+- If your own code calls these routes, pass the order token instead of the order id.
+
+The three routes also refuse an order that is already paid, with their usual JSON failure
+(`success: false`, 200 for `prepare` and `cancel`, 400 for `complete`), whose `data.returnUrl` is the
+order page. A failed `complete` no longer returns the exception message in `data.message`.
+
 # Upgrading from 1.0.0
 
 1. Skip the faulty migration
