@@ -17,6 +17,15 @@ This is PayPlug's official Sylius plugin. PayPlug is a Payment Service Provider 
 - **`payment_context.cart`** — required in the PayPlug API payload for Oney and Scalapay payments. Missing it causes API rejection.
 - **Distributed lock in `NotifyAction`** — Symfony Lock is used on payment ID to prevent concurrent webhook processing. Do not flag as over-engineering.
 
+## Changelog
+
+- A PR whose base is `develop` (next release 2.5.0 or later) or a `release/<version>` branch of 2.5.0 or later does not edit `CHANGELOG.md` or `CHANGELOG-technical.md`: the `delivery` skill generates the merchant lines (`CHANGELOG.md`) and the technical lines (`CHANGELOG-technical.md`) from the branch prefix and the commit title. Flag such an edit, because it duplicates the generated line.
+- Branch prefix: `feature/` gives a merchant `### Added` line; `fix/` and `hotfix/` give a merchant `### Fixed` line; `refactor/`, `release/` and any other prefix give a technical line. Flag a prefix that does not match the Type of Change of the PR, for example a bug fix on a `feature/` branch.
+- A PR carries one commit, with the same title as the PR. The title keeps the `PRE-XXXX:` prefix: `delivery` removes it and the final `(#NNN)` from merchant lines only, technical lines keep the ticket. For `feature/`, `fix/` and `hotfix/` branches, flag a title a merchant cannot read or that is not in English. Do not apply this to a technical branch.
+- Do not flag a missing changelog line on a PR whose base is `develop` (next release 2.5.0 or later) or a `release/<version>` branch of 2.5.0 or later. On a PR whose base is a `release/<version>` branch below 2.5.0, flag it if `CHANGELOG.md` does not carry its line under the current top section.
+- A PR whose base is `master` keeps the manual process until the team decides otherwise: do not flag a changelog line or its absence either way.
+- Ticket numbers never go in `CHANGELOG.md`: it is public and shipped in the package.
+
 ## Code Review Dimensions
 
 ### Security
