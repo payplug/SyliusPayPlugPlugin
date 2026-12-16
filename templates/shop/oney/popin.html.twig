@@ -43,7 +43,7 @@
                         '%nb_mensuality%': data[choice]['installments']|length,
                         '%mensuality%': money.convertAndFormat(data[choice]['installments'][0]['amount']),
                         '%cost%': money.convertAndFormat(data[choice]['total_cost']),
-                        '%percentage%': data[choice]['effective_annual_percentage_rate']
+                        '%percentage%': data[choice]['effective_annual_percentage_rate']|e
                     })|raw }}
                 </div>
             </section>
