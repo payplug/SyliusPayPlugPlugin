@@ -86,6 +86,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   included) and must not contain control characters, and a submission that fails these checks sends
   the shopper back to the payment step with an error message (a 400 for a non-HTML request) before the
   Hosted Fields details are stored or the checkout is completed
+- The Apple Pay routes (`payplug_shop_checkout_apple_prepare`, `payplug_shop_checkout_apple_confirm`,
+  `payplug_shop_checkout_apple_cancel`) accept POST only: a request with another method, GET
+  included, is answered 405 and no longer changes the order or its payment (see
+  [UPGRADE.md](UPGRADE.md))
 
 ### Removed
 - Drop Payum support
@@ -154,6 +158,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 | `shouldValidateBaseCurrency()` / `baseCurrencyViolationMessage()` — `protected` → `public`, now take the **mapped** config | same hooks, new visibility/shape |
 | `$gatewayFactoryName` property on the 8 configuration types | no longer read; the factory name comes off the gateway config |
 | Routes `payplug_shop_checkout_apple_prepare`, `payplug_shop_checkout_apple_confirm`, `payplug_shop_checkout_apple_cancel` — parameter `id` | parameter `tokenValue` (the order token) |
+| Routes `payplug_shop_checkout_apple_prepare`, `payplug_shop_checkout_apple_confirm`, `payplug_shop_checkout_apple_cancel` — methods `GET`, `POST` | `POST` only, any other method gets a 405 |
 | Translation key `form.only_one_gateway_allowed` | `form.gateway_channel_conflict` (`%channel%`, `%payment_method%`) |
 | Injecting `PayplugUnifiedCore\Contracts\IConfigurationRepository` (its service alias is gone) | `ScopedConfigurationRepositoryInterface`, scoped per payment method |
 | `PaymentMethodRepositoryInterface::findOneByGatewayName()` — **deprecated**, returns an arbitrary config when several share a factory name | `findOneEnabledByGatewayNameAndChannel($factoryName, $channel)` |

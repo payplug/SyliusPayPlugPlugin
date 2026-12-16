@@ -170,7 +170,7 @@ For anyone extending the plugin:
 # Apple Pay routes (PRE-3958)
 
 The three Apple Pay routes now identify the order by its token (`tokenValue`) instead of its id, as
-the Sylius order page does. Their names and HTTP methods are unchanged:
+the Sylius order page does. Their names are unchanged (for their HTTP method, see the next section):
 
 | Route | Before | Now |
 | --- | --- | --- |
@@ -195,6 +195,29 @@ What to do on upgrade:
 The three routes also refuse an order that is already paid, with their usual JSON failure
 (`success: false`, 200 for `prepare` and `cancel`, 400 for `complete`), whose `data.returnUrl` is the
 order page. A failed `complete` no longer returns the exception message in `data.message`.
+
+# Apple Pay routes: POST only (PRE-3980)
+
+The three Apple Pay routes change the order and its payment, so they now accept POST only. A request
+with any other method (GET, HEAD, PUT, PATCH, DELETE, OPTIONS) is answered `405 Method Not Allowed`
+with an `Allow: POST` header by the router, before the controller runs, and changes nothing:
+
+| Route | Before | Now |
+| --- | --- | --- |
+| `payplug_shop_checkout_apple_prepare` | `GET`, `POST` | `POST` |
+| `payplug_shop_checkout_apple_confirm` | `GET`, `POST` | `POST` |
+| `payplug_shop_checkout_apple_cancel` | `GET`, `POST` | `POST` |
+
+The plugin's `apple-pay` Stimulus controller, used by
+`@PayPlugSyliusPayPlugPlugin/shop/select_payment/_apple_pay.html.twig`, already calls the three
+routes with POST: a checkout using them needs no change.
+
+What to do on upgrade:
+
+- **If your theme JS, a script or a monitor calls these routes with GET**, call them with POST on the
+  same URL, as the plugin's Stimulus controller does: header `X-Requested-With: XMLHttpRequest`, and
+  for `complete` the JSON body `{"token": <Apple Pay payment token>}` with
+  `Content-Type: application/json`.
 
 # Upgrading from 1.0.0
 
