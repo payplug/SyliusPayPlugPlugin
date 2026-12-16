@@ -142,6 +142,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The Apple Pay routes identify the order by its token instead of its id, like the Sylius order
   page, and refuse an order that is already paid with their usual JSON failure; a failed Apple Pay
   payment no longer sends the error message to the browser (see [UPGRADE.md](UPGRADE.md))
+- The Integrated Payment initialisation refuses an order that is already paid, or whose last payment
+  is no longer in the `cart` or `new` state, with a 409 JSON response (`order_already_paid` or
+  `payment_not_payable`), without creating a payment at PayPlug or changing the stored payment
+  details; its route accepts POST only (see [UPGRADE.md](UPGRADE.md))
+- The Integrated Payment initialisation no longer replaces a PayPlug payment that is already paid or
+  authorized but not confirmed to Sylius yet: it reads the stored PayPlug payment first and refuses
+  with a 409 (`payment_not_payable`), or with a 503 (`payment_status_unavailable`) when PayPlug
+  cannot tell its status
+- The Integrated Payment initialisation requires a CSRF token bound to the order, unless the
+  application runs with CSRF protection off, and answers 403 (`invalid_csrf_token`) without it
+  (see [UPGRADE.md](UPGRADE.md) if your theme overrides the Integrated Payment template or script)
+- A refused or failed Integrated Payment no longer leaves the shopper on an endless loader: an error
+  message is shown, specific when the order is already paid, and the shopper can try again without
+  reloading the page
 
 ### Breaking changes for anyone extending the plugin
 
@@ -154,6 +168,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 | `shouldValidateBaseCurrency()` / `baseCurrencyViolationMessage()` — `protected` → `public`, now take the **mapped** config | same hooks, new visibility/shape |
 | `$gatewayFactoryName` property on the 8 configuration types | no longer read; the factory name comes off the gateway config |
 | Routes `payplug_shop_checkout_apple_prepare`, `payplug_shop_checkout_apple_confirm`, `payplug_shop_checkout_apple_cancel` — parameter `id` | parameter `tokenValue` (the order token) |
+| Route `payplug_sylius_integrated_payment_init` — methods `GET`, `POST` | `POST` only, with the `_csrf_token` body parameter, see [UPGRADE.md](UPGRADE.md) |
 | Translation key `form.only_one_gateway_allowed` | `form.gateway_channel_conflict` (`%channel%`, `%payment_method%`) |
 | Injecting `PayplugUnifiedCore\Contracts\IConfigurationRepository` (its service alias is gone) | `ScopedConfigurationRepositoryInterface`, scoped per payment method |
 | `PaymentMethodRepositoryInterface::findOneByGatewayName()` — **deprecated**, returns an arbitrary config when several share a factory name | `findOneEnabledByGatewayNameAndChannel($factoryName, $channel)` |

@@ -147,6 +147,8 @@ payplug_sylius_payplug_plugin:
             exp.title: "MM/AA"
             exp.error: "Data di scadenza non valida."
             empty: 'Campo obbligatorio.'
+            payment_error.generic: 'Non è stato possibile completare il pagamento. Riprova tra qualche istante o ricarica la pagina. Se il problema persiste, contattaci.'
+            payment_error.order_already_paid: 'Questo ordine è già stato pagato. Non è necessario pagare di nuovo.'
             scheme.label: 'La tua carta'
             place_order.label: 'Ordine'
             transaction_secure.label: 'Transazione protetta da'

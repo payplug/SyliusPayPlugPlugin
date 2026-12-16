@@ -147,6 +147,8 @@ payplug_sylius_payplug_plugin:
             exp.title: 'MM/YY'
             exp.error: 'Invalid expiration date.'
             empty: 'Mandatory field.'
+            payment_error.generic: 'Your payment could not be completed. Please try again in a few moments, or reload the page. If the problem persists, contact us.'
+            payment_error.order_already_paid: 'This order is already paid. You do not need to pay again.'
             scheme.label: 'Your card'
             place_order.label: 'Place order'
             transaction_secure.label: 'Transaction secured by'

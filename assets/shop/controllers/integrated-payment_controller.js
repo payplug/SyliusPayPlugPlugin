@@ -1,9 +1,11 @@
 import { Controller } from '@hotwired/stimulus';
 import WebFont from 'webfontloader';
 
+import { errorMessage, requestPaymentId } from './integrated-payment_logic.js';
+
 /* stimulusFetch: 'lazy' */
 export default class extends Controller {
-  static targets = ['container']
+  static targets = ['container', 'error']
   static values = {
     code: String,
     factoryName: String,
@@ -196,35 +198,64 @@ export default class extends Controller {
       });
     }
 
+    this.pagePaymentId = payplug_integrated_payment_params.payment_id;
+    this.isRequestingPayment = false;
+
     this.options.api.onValidateForm(async ({ isFormValid }) => {
-      if (isFormValid) {
-        this.toggleLoader();
-        const saveCardElement = this.element.querySelector('#savecard');
-        if (null !== saveCardElement) {
-          this.options.save_card = saveCardElement.checked;
-        }
-        const chosenScheme = this.element.querySelector('input.schemeOptions:checked');
-        this.options.scheme = window.Payplug.Scheme.AUTO;
-        if (null !== chosenScheme) {
-          this.options.scheme = chosenScheme.value;
-        }
-        if (payplug_integrated_payment_params.payment_id !== undefined) {
-          this.options.api.pay(payplug_integrated_payment_params.payment_id, this.options.scheme, {save_card: this.options.save_card});
-          return;
-        }
-        const response = await fetch(payplug_integrated_payment_params.routes.init_payment, {method: 'POST'});
-        const data = await response.json();
-        this.options.api.pay(data.payment_id, this.options.scheme, {save_card: this.options.save_card});
+      if (isFormValid && !this.isRequestingPayment) {
+        await this.pay();
       }
     });
     this.options.api.onCompleted((event) => {
       if (event.error) {
-        console.error(event.error);
+        this.fail(event.error);
         return;
       }
       document.querySelector('input[name=payplug_integrated_payment_token]').value = event.token;
       this.form.submit();
     });
+  }
+  async pay() {
+    this.showError('');
+    this.showLoader(true);
+
+    const saveCardElement = this.element.querySelector('#savecard');
+    if (null !== saveCardElement) {
+      this.options.save_card = saveCardElement.checked;
+    }
+    const chosenScheme = this.element.querySelector('input.schemeOptions:checked');
+    this.options.scheme = window.Payplug.Scheme.AUTO;
+    if (null !== chosenScheme) {
+      this.options.scheme = chosenScheme.value;
+    }
+
+    this.isRequestingPayment = true;
+    try {
+      // Kept for a second submit while the SDK processes it: another request would replace it.
+      this.pagePaymentId ??= await requestPaymentId(
+        payplug_integrated_payment_params.routes.init_payment,
+        payplug_integrated_payment_params.csrf_token,
+      );
+      this.options.api.pay(this.pagePaymentId, this.options.scheme, {save_card: this.options.save_card});
+    } catch (error) {
+      this.fail(error);
+    } finally {
+      this.isRequestingPayment = false;
+    }
+  }
+  fail(error) {
+    console.error(error);
+    // The next attempt asks the server for another payment.
+    this.pagePaymentId = undefined;
+    this.showLoader(false);
+    this.showError(errorMessage(error, payplug_integrated_payment_params.error));
+  }
+  showError(message) {
+    if (!this.hasErrorTarget) {
+      return;
+    }
+    this.errorTarget.classList.toggle('payplugIntegratedPayment__error--hide', '' === message);
+    this.errorTarget.textContent = message;
   }
   fieldValidation () {
     const container = this.hasContainerTarget ? this.containerTarget : this.element;
@@ -252,8 +283,8 @@ export default class extends Controller {
       });
     })
   }
-  toggleLoader() {
+  showLoader(isVisible) {
     const container = this.hasContainerTarget ? this.containerTarget : this.element;
-    container.querySelector('.sylius-shop-loader').classList.toggle('d-none');
+    container.querySelector('.sylius-shop-loader').classList.toggle('d-none', !isVisible);
   }
 }
