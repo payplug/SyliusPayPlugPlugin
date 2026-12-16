@@ -156,6 +156,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A refused or failed Integrated Payment no longer leaves the shopper on an endless loader: an error
   message is shown, specific when the order is already paid, and the shopper can try again without
   reloading the page
+- The Oney missing-information popin checks the customer attached to the order: it only answers for
+  the visitor's own order (a logged-in visitor gets a 403, an anonymous visitor is sent to the login
+  page), and an email already used by another customer with an account, or by any other customer
+  when the order's customer has an account, is refused with an error on the field (422) and leaves
+  the order and its customer unchanged; emails are matched without regard to case (see
+  [UPGRADE.md](UPGRADE.md))
 
 ### Breaking changes for anyone extending the plugin
 
@@ -185,6 +191,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 | `HostedFieldsCaptureData::__construct()` — now `($hfToken, $selectedBrand, $saveCard, HostedFieldsCardDetails $card, $cardHolderName)`; the brand and the name are validated and throw `InvalidHostedFieldsSubmissionException` | pass the card metadata as a `HostedFieldsCardDetails` and the cardholder name |
 | `HostedFieldsCaptureData::$last4`, `$expirationMonth`, `$expirationYear`, `$countryCode` | `$card->last4`, `$card->expirationMonth`, `$card->expirationYear`, `$card->countryCode` |
 | `PostPaymentSelectEventSubscriber::__construct()` | now also takes a `LoggerInterface` (container-built) |
+| `CompleteInfoController::__construct()` — `$customerRepository` dropped, now also takes `OneyCompleteInfoOwnershipChecker`, `OneyCompleteInfoEmailHandler` and `TranslatorInterface` | container-built, no replacement needed |
 | Translation keys `ui.hosted_fields.network_selection.label` / `ui.hosted_fields.network_selection.tooltip` | none, the label is the SDK's own, localised through the `locale` option |
 
 > [!WARNING]
