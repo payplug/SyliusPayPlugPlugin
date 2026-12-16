@@ -9,6 +9,7 @@ use PayPlug\SyliusPayPlugPlugin\Provider\Payment\ApplePayPaymentProvider;
 use Psr\Log\LoggerInterface;
 use Sylius\Abstraction\StateMachine\StateMachineInterface;
 use Sylius\Bundle\OrderBundle\Controller\OrderController as BaseOrderController;
+use Sylius\Bundle\ResourceBundle\Controller\RequestConfiguration;
 use Sylius\Bundle\ResourceBundle\Event\ResourceControllerEvent;
 use Sylius\Component\Core\Model\OrderInterface;
 use Sylius\Component\Core\OrderCheckoutStates;
@@ -25,8 +26,8 @@ use Symfony\Component\HttpKernel\Attribute\AsController;
 use Symfony\Component\HttpKernel\Exception\HttpException;
 use Symfony\Component\Lock\LockFactory;
 use Symfony\Component\Routing\Attribute\Route;
-use Symfony\Component\Security\Core\Exception\AccessDeniedException;
 use Symfony\Contracts\Service\Attribute\Required;
+use Webmozart\Assert\Assert;
 
 #[AsController]
 final class OrderController extends BaseOrderController
@@ -34,6 +35,14 @@ final class OrderController extends BaseOrderController
     private const APPLE_ERROR_RESPONSE_CODE = 0;
 
     private const APPLE_SUCCESS_RESPONSE_CODE = 1;
+
+    private const APPLE_PAY_ROUTE_SYLIUS_CONFIGURATION = [
+        'flash' => false,
+        'repository' => [
+            'method' => 'findOneBy',
+            'arguments' => [['tokenValue' => '$tokenValue']],
+        ],
+    ];
 
     #[Required]
     public StateMachineInterface $stateMachineAbstraction;
@@ -48,175 +57,129 @@ final class OrderController extends BaseOrderController
     public LoggerInterface $logger;
 
     #[Route(
-        path: '/payplug/apple-pay/prepare/{id}',
+        path: '/payplug/apple-pay/prepare/{tokenValue}',
         name: 'payplug_shop_checkout_apple_prepare',
-        options: [
-            '_sylius' => [
-                'flash' => false,
-            ],
+        defaults: [
+            '_sylius' => self::APPLE_PAY_ROUTE_SYLIUS_CONFIGURATION,
         ],
         methods: ['GET', 'POST'],
     )]
     public function initiateApplePaySessionAction(Request $request): Response
     {
         $configuration = $this->requestConfigurationFactory->create($this->metadata, $request);
-        $this->isGrantedOr403($configuration, ResourceActions::UPDATE);
+        $resource = $this->findOrderOr404($configuration);
 
-        /** @var OrderInterface $resource */
-        $resource = $this->findOr404($configuration);
-
-        if (OrderPaymentStates::STATE_PAID === $resource->getPaymentState()) {
-            throw new AccessDeniedException();
+        if ($this->isPaid($resource)) {
+            return $this->paidOrderResponse($resource, Response::HTTP_OK);
         }
 
-        /** @var ResourceControllerEvent $event */
-        $event = $this->eventDispatcher->dispatchPreEvent(ResourceActions::UPDATE, $configuration, $resource);
+        return $this->preUpdateResponse($configuration, $resource) ??
+            $this->initiateApplePaySession($request, $configuration, $resource);
+    }
 
-        if ($event->isStopped() && !$configuration->isHtmlRequest()) {
-            throw new HttpException($event->getErrorCode(), $event->getMessage());
-        }
-
-        if ($event->isStopped()) {
-            $eventResponse = $event->getResponse();
-            if (null !== $eventResponse) {
-                return $eventResponse;
-            }
-
-            return new JsonResponse([], Response::HTTP_BAD_REQUEST);
-        }
-
+    private function initiateApplePaySession(
+        Request $request,
+        RequestConfiguration $configuration,
+        OrderInterface $resource,
+    ): Response {
         try {
-            $postEvent = $this->eventDispatcher->dispatchPostEvent(ResourceActions::UPDATE, $configuration, $resource);
-
-            $postEventResponse = $postEvent->getResponse();
-
-            if ($postEventResponse instanceof \Symfony\Component\HttpFoundation\Response) {
-                return $postEventResponse;
-            }
-
-            $initializeEvent = $this->eventDispatcher->dispatchInitializeEvent(ResourceActions::UPDATE, $configuration, $resource);
-            $initializeEventResponse = $initializeEvent->getResponse();
-
-            if ($initializeEventResponse instanceof \Symfony\Component\HttpFoundation\Response) {
-                return $initializeEventResponse;
-            }
-
-            if ($this->stateMachineAbstraction->can($resource, OrderCheckoutTransitions::GRAPH, OrderCheckoutTransitions::TRANSITION_SELECT_PAYMENT)) {
-                $this->stateMachineAbstraction->apply($resource, OrderCheckoutTransitions::GRAPH, OrderCheckoutTransitions::TRANSITION_SELECT_PAYMENT);
-            }
-
-            $payment = $this->applePayPaymentProvider->provide($request, $resource);
-
-            $this->logger->info('[Payplug] ApplePay payment', ['payment' => $payment, 'details' => $payment->getDetails()]);
-            $this->manager->flush();
-
-            return new JsonResponse([
-                'success' => true,
-                'merchant_session' => $payment->getDetails()['merchant_session'],
-            ]);
+            return $this->postUpdateResponse($configuration, $resource) ?? $this->startApplePaySession($request, $resource);
         } catch (UpdateHandlingException $exception) {
-            $this->logger->error('Could update ApplePay order', [
-                'order_id' => $resource->getId(),
-                'code' => $exception->getCode(),
-                'message' => $exception->getMessage(),
-                'trace' => $exception->getTraceAsString(),
-            ]);
+            $this->logError('Could update ApplePay order', $resource, $exception);
 
             return new JsonResponse([], Response::HTTP_BAD_REQUEST);
-        } catch (\Exception) {
-            try {
-                $this->applePayPaymentProvider->cancel($resource);
-                $this->manager->flush();
-            } catch (\Throwable $throwable) {
-                $this->logger->error('Could not cancel ApplePay payment', [
-                    'order_id' => $resource->getId(),
-                    'code' => $throwable->getCode(),
-                    'message' => $throwable->getMessage(),
-                    'trace' => $throwable->getTraceAsString(),
-                ]);
-            }
+        } catch (\Exception $exception) {
+            $this->logFailureCause('[Payplug] ApplePay prepare failed', $resource, $exception);
+            $this->cancelProviderPayment($resource);
 
-            $request->getSession()->getFlashBag()->add('error', 'sylius.payment.cancelled');
-            $dataResponse = [];
-            $redirect = $this->getApplePayNextRoute($resource);
-            $dataResponse['returnUrl'] = $redirect->getTargetUrl();
-            $dataResponse['responseToApple'] = ['status' => self::APPLE_ERROR_RESPONSE_CODE];
-
-            $response = [
-                'success' => false,
-                'data' => $dataResponse,
-            ];
-
-            return new JsonResponse($response, Response::HTTP_OK);
+            return $this->failureResponse($request, $resource);
         }
     }
 
+    private function startApplePaySession(Request $request, OrderInterface $resource): JsonResponse
+    {
+        if ($this->stateMachineAbstraction->can($resource, OrderCheckoutTransitions::GRAPH, OrderCheckoutTransitions::TRANSITION_SELECT_PAYMENT)) {
+            $this->stateMachineAbstraction->apply($resource, OrderCheckoutTransitions::GRAPH, OrderCheckoutTransitions::TRANSITION_SELECT_PAYMENT);
+        }
+
+        $payment = $this->applePayPaymentProvider->provide($request, $resource);
+
+        $this->logger->info('[Payplug] ApplePay payment', [
+            'order_id' => $resource->getId(),
+            'payment_id' => $payment->getDetails()['payment_id'] ?? null,
+        ]);
+        $this->manager->flush();
+
+        return new JsonResponse([
+            'success' => true,
+            'merchant_session' => $payment->getDetails()['merchant_session'],
+        ]);
+    }
+
     #[Route(
-        path: '/payplug/apple-pay/complete/{id}',
+        path: '/payplug/apple-pay/complete/{tokenValue}',
         name: 'payplug_shop_checkout_apple_confirm',
-        options: [
-            '_sylius' => [
-                'flash' => false,
-            ],
+        defaults: [
+            '_sylius' => self::APPLE_PAY_ROUTE_SYLIUS_CONFIGURATION,
         ],
         methods: ['GET', 'POST'],
     )]
     public function confirmApplePayPaymentAction(Request $request): Response
     {
         $configuration = $this->requestConfigurationFactory->create($this->metadata, $request);
-        $this->isGrantedOr403($configuration, ResourceActions::UPDATE);
+        $order = $this->findOrderOr404($configuration);
 
-        /** @var OrderInterface $order */
-        $order = $this->findOr404($configuration);
-        /** @var ResourceControllerEvent $event */
-        $event = $this->eventDispatcher->dispatchPreEvent(ResourceActions::UPDATE, $configuration, $order);
-        if ($event->isStopped() && !$configuration->isHtmlRequest()) {
-            throw new HttpException($event->getErrorCode(), $event->getMessage());
-        }
-        if ($event->isStopped()) {
-            $eventResponse = $event->getResponse();
-            if (null !== $eventResponse) {
-                return $eventResponse;
-            }
+        return $this->confirmUnlessPaid($request, $configuration, $order);
+    }
 
-            return new JsonResponse([], Response::HTTP_BAD_REQUEST);
+    private function confirmUnlessPaid(
+        Request $request,
+        RequestConfiguration $configuration,
+        OrderInterface $order,
+    ): Response {
+        if ($this->isPaid($order)) {
+            return $this->paidOrderResponse($order, Response::HTTP_BAD_REQUEST);
         }
 
+        return $this->preUpdateResponse($configuration, $order) ??
+            $this->confirmApplePayPayment($request, $configuration, $order);
+    }
+
+    private function confirmApplePayPayment(
+        Request $request,
+        RequestConfiguration $configuration,
+        OrderInterface $order,
+    ): Response {
         try {
             $lastPayment = $this->applePayPaymentProvider->patch($request, $order);
             if (PaymentInterface::STATE_COMPLETED !== $lastPayment->getState()) {
                 throw new PaymentNotCompletedException();
             }
-        } catch (\Exception | PaymentNotCompletedException $exception) {
-            $request->getSession()->getFlashBag()->add('error', 'sylius.payment.cancelled');
-            $redirect = $this->getApplePayNextRoute($order);
-
-            $dataResponse = [];
-            $dataResponse['returnUrl'] = $redirect->getTargetUrl();
-            $dataResponse['responseToApple'] = ['status' => self::APPLE_ERROR_RESPONSE_CODE];
-            $dataResponse['errors'] = 'Payment not completed';
-            $dataResponse['message'] = $exception->getMessage();
-
-            $this->logger->error('Could not complete ApplePay payment', ['exception' => $exception, 'data_response' => $dataResponse]);
-
-            $response = [
-                'success' => false,
-                'data' => $dataResponse,
+        } catch (\Exception $exception) {
+            $dataResponse = [
+                ...$this->failureData($request, $order),
+                'errors' => 'Payment not completed',
             ];
 
-            return new JsonResponse($response, Response::HTTP_BAD_REQUEST);
+            $this->logFailureCause('Could not complete ApplePay payment', $order, $exception);
+
+            return new JsonResponse([
+                'success' => false,
+                'data' => $dataResponse,
+            ], Response::HTTP_BAD_REQUEST);
         }
 
         $this->manager->flush();
 
         $postEvent = $this->eventDispatcher->dispatchPostEvent(ResourceActions::UPDATE, $configuration, $order);
 
-        $postEventResponse = $postEvent->getResponse();
+        return $postEvent->getResponse() ?? $this->completeApplePayOrder($request, $order);
+    }
 
-        if ($postEventResponse instanceof \Symfony\Component\HttpFoundation\Response) {
-            return $postEventResponse;
-        }
-
+    private function completeApplePayOrder(
+        Request $request,
+        OrderInterface $order,
+    ): JsonResponse {
         if ($this->stateMachineAbstraction->can($order, OrderCheckoutTransitions::GRAPH, OrderCheckoutTransitions::TRANSITION_COMPLETE)) {
             $this->stateMachineAbstraction->apply($order, OrderCheckoutTransitions::GRAPH, OrderCheckoutTransitions::TRANSITION_COMPLETE);
         }
@@ -224,163 +187,236 @@ final class OrderController extends BaseOrderController
         $this->manager->flush();
 
         $request->getSession()->set('sylius_order_id', $order->getId());
-        $dataResponse = [];
-        $redirect = $this->redirectToRoute('sylius_shop_order_thank_you', ['_locale' => $order->getLocaleCode()]);
-        $dataResponse['returnUrl'] = $redirect->getTargetUrl();
-        $dataResponse['responseToApple'] = ['status' => self::APPLE_SUCCESS_RESPONSE_CODE];
 
-        $response = [
+        return new JsonResponse([
             'success' => true,
-            'data' => $dataResponse,
-        ];
-
-        return new JsonResponse($response, Response::HTTP_OK);
+            'data' => [
+                'returnUrl' => $this->successReturnUrl($order),
+                'responseToApple' => ['status' => self::APPLE_SUCCESS_RESPONSE_CODE],
+            ],
+        ], Response::HTTP_OK);
     }
 
     #[Route(
-        path: '/payplug/apple-pay/cancel/{id}',
+        path: '/payplug/apple-pay/cancel/{tokenValue}',
         name: 'payplug_shop_checkout_apple_cancel',
-        options: [
-            '_sylius' => [
-                'flash' => false,
-            ],
+        defaults: [
+            '_sylius' => self::APPLE_PAY_ROUTE_SYLIUS_CONFIGURATION,
         ],
         methods: ['GET', 'POST'],
     )]
     public function cancelApplePaySessionAction(Request $request): Response
     {
         $configuration = $this->requestConfigurationFactory->create($this->metadata, $request);
+        $resource = $this->findOrderOr404($configuration);
 
-        $this->isGrantedOr403($configuration, ResourceActions::UPDATE);
+        return $this->cancelUnlessPaid($request, $configuration, $resource);
+    }
 
-        /** @var OrderInterface $resource */
-        $resource = $this->findOr404($configuration);
+    private function cancelUnlessPaid(
+        Request $request,
+        RequestConfiguration $configuration,
+        OrderInterface $resource,
+    ): Response {
+        if ($this->isPaid($resource)) {
+            return $this->paidOrderResponse($resource, Response::HTTP_OK);
+        }
+
         $lock = $this->lockFactory->createLock('apple_pay_cancel' . $resource->getId());
         $lock->acquire(true);
 
+        try {
+            return $this->preUpdateResponse($configuration, $resource) ??
+                $this->cancelWithinLock($request, $configuration, $resource);
+        } finally {
+            $lock->release();
+        }
+    }
+
+    private function cancelWithinLock(
+        Request $request,
+        RequestConfiguration $configuration,
+        OrderInterface $resource,
+    ): Response {
+        try {
+            $this->resourceUpdateHandler->handle($resource, $configuration, $this->manager);
+
+            return $this->postUpdateResponse($configuration, $resource) ??
+                $this->returnShopperAfterCancel($request, $resource);
+        } catch (UpdateHandlingException $exception) {
+            $this->logError('Could update ApplePay order', $resource, $exception);
+
+            return new JsonResponse([], Response::HTTP_BAD_REQUEST);
+        } catch (\Exception $exception) {
+            $this->logError('Could not cancel ApplePay payment', $resource, $exception);
+
+            return $this->failureResponse($request, $resource);
+        }
+    }
+
+    private function returnShopperAfterCancel(
+        Request $request,
+        OrderInterface $resource,
+    ): JsonResponse {
+        $this->cancelProviderPayment($resource);
+
+        if ($this->stateMachineAbstraction->can($resource, OrderCheckoutTransitions::GRAPH, OrderCheckoutTransitions::TRANSITION_SELECT_SHIPPING)) {
+            $this->stateMachineAbstraction->apply($resource, OrderCheckoutTransitions::GRAPH, OrderCheckoutTransitions::TRANSITION_SELECT_SHIPPING);
+        }
+        $this->manager->flush();
+
+        $request->getSession()->getFlashBag()->add('error', 'sylius.payment.cancelled');
+
+        return new JsonResponse([
+            'success' => true,
+            'data' => [
+                'returnUrl' => $this->cancelReturnUrl($resource),
+                'responseToApple' => ['status' => self::APPLE_SUCCESS_RESPONSE_CODE],
+            ],
+        ]);
+    }
+
+    private function findOrderOr404(RequestConfiguration $configuration): OrderInterface
+    {
+        $this->isGrantedOr403($configuration, ResourceActions::UPDATE);
+
+        $order = $this->findOr404($configuration);
+        Assert::isInstanceOf($order, OrderInterface::class);
+
+        return $order;
+    }
+
+    private function isPaid(OrderInterface $order): bool
+    {
+        return OrderPaymentStates::STATE_PAID === $order->getPaymentState();
+    }
+
+    /**
+     * The response of a stopped pre-update event, or null to carry on.
+     */
+    private function preUpdateResponse(RequestConfiguration $configuration, OrderInterface $order): ?Response
+    {
         /** @var ResourceControllerEvent $event */
-        $event = $this->eventDispatcher->dispatchPreEvent(ResourceActions::UPDATE, $configuration, $resource);
+        $event = $this->eventDispatcher->dispatchPreEvent(ResourceActions::UPDATE, $configuration, $order);
 
         if ($event->isStopped() && !$configuration->isHtmlRequest()) {
             throw new HttpException($event->getErrorCode(), $event->getMessage());
         }
 
-        if ($event->isStopped()) {
-            $eventResponse = $event->getResponse();
-            if (null !== $eventResponse) {
-                return $eventResponse;
-            }
-
-            return new JsonResponse([], Response::HTTP_BAD_REQUEST);
+        if (!$event->isStopped()) {
+            return null;
         }
 
+        return $event->getResponse() ?? new JsonResponse([], Response::HTTP_BAD_REQUEST);
+    }
+
+    /**
+     * The response set by a post-update or initialize-update listener, or null to carry on.
+     */
+    private function postUpdateResponse(RequestConfiguration $configuration, OrderInterface $order): ?Response
+    {
+        return $this->eventDispatcher->dispatchPostEvent(ResourceActions::UPDATE, $configuration, $order)->getResponse() ??
+            $this->eventDispatcher->dispatchInitializeEvent(ResourceActions::UPDATE, $configuration, $order)->getResponse();
+    }
+
+    private function cancelProviderPayment(OrderInterface $order): void
+    {
         try {
-            $this->resourceUpdateHandler->handle($resource, $configuration, $this->manager);
-
-            $postEvent = $this->eventDispatcher->dispatchPostEvent(ResourceActions::UPDATE, $configuration, $resource);
-
-            $postEventResponse = $postEvent->getResponse();
-
-            if ($postEventResponse instanceof \Symfony\Component\HttpFoundation\Response) {
-                return $postEventResponse;
-            }
-
-            $initializeEvent = $this->eventDispatcher->dispatchInitializeEvent(ResourceActions::UPDATE, $configuration, $resource);
-
-            $initializeEventResponse = $initializeEvent->getResponse();
-
-            if ($initializeEventResponse instanceof \Symfony\Component\HttpFoundation\Response) {
-                return $initializeEventResponse;
-            }
-
-            try {
-                $this->applePayPaymentProvider->cancel($resource);
-                $this->manager->flush();
-            } catch (\Throwable $throwable) {
-                $this->logger->error('Could not cancel ApplePay payment', [
-                    'order_id' => $resource->getId(),
-                    'code' => $throwable->getCode(),
-                    'message' => $throwable->getMessage(),
-                    'trace' => $throwable->getTraceAsString(),
-                ]);
-            }
-
-            if ($this->stateMachineAbstraction->can($resource, OrderCheckoutTransitions::GRAPH, OrderCheckoutTransitions::TRANSITION_SELECT_SHIPPING)) {
-                $this->stateMachineAbstraction->apply($resource, OrderCheckoutTransitions::GRAPH, OrderCheckoutTransitions::TRANSITION_SELECT_SHIPPING);
-            }
+            $this->applePayPaymentProvider->cancel($order);
             $this->manager->flush();
-
-            $request->getSession()->getFlashBag()->add('error', 'sylius.payment.cancelled');
-
-            $dataResponse = [];
-            $redirect = $this->getApplePayNextRoute($resource);
-
-            $dataResponse['returnUrl'] = $redirect->getTargetUrl();
-            $dataResponse['responseToApple'] = ['status' => self::APPLE_SUCCESS_RESPONSE_CODE];
-
-            $response = [
-                'success' => true,
-                'data' => $dataResponse,
-            ];
-
-            $lock->release();
-
-            return new JsonResponse($response);
-        } catch (UpdateHandlingException $exception) {
-            $this->logger->error('Could update ApplePay order', [
-                'order_id' => $resource->getId(),
-                'code' => $exception->getCode(),
-                'message' => $exception->getMessage(),
-                'trace' => $exception->getTraceAsString(),
-            ]);
-
-            return new JsonResponse([], Response::HTTP_BAD_REQUEST);
-        } catch (\Exception $exception) {
-            $this->logger->error('Could not cancel ApplePay payment', [
-                'order_id' => $resource->getId(),
-                'code' => $exception->getCode(),
-                'message' => $exception->getMessage(),
-                'trace' => $exception->getTraceAsString(),
-            ]);
-
-            $request->getSession()->getFlashBag()->add('error', 'sylius.payment.cancelled');
-
-            $dataResponse = [];
-
-            $redirect = $this->getApplePayNextRoute($resource);
-
-            $dataResponse['returnUrl'] = $redirect->getTargetUrl();
-            $dataResponse['responseToApple'] = ['status' => self::APPLE_ERROR_RESPONSE_CODE];
-
-            $response = [
-                'success' => false,
-                'data' => $dataResponse,
-            ];
-
-            return new JsonResponse($response, Response::HTTP_OK);
+        } catch (\Throwable $throwable) {
+            $this->logError('Could not cancel ApplePay payment', $order, $throwable);
         }
+    }
+
+    private function failureResponse(Request $request, OrderInterface $order): JsonResponse
+    {
+        return new JsonResponse([
+            'success' => false,
+            'data' => $this->failureData($request, $order),
+        ], Response::HTTP_OK);
+    }
+
+    /**
+     * Nothing was attempted: no "payment cancelled" flash.
+     */
+    private function paidOrderResponse(OrderInterface $order, int $statusCode): JsonResponse
+    {
+        return new JsonResponse([
+            'success' => false,
+            'data' => [
+                'returnUrl' => $this->failureReturnUrl($order),
+                'responseToApple' => ['status' => self::APPLE_ERROR_RESPONSE_CODE],
+            ],
+        ], $statusCode);
+    }
+
+    /**
+     * @return array{returnUrl: string, responseToApple: array{status: int}}
+     */
+    private function failureData(Request $request, OrderInterface $order): array
+    {
+        $request->getSession()->getFlashBag()->add('error', 'sylius.payment.cancelled');
+
+        return [
+            'returnUrl' => $this->failureReturnUrl($order),
+            'responseToApple' => ['status' => self::APPLE_ERROR_RESPONSE_CODE],
+        ];
+    }
+
+    private function logError(string $message, OrderInterface $order, \Throwable $throwable): void
+    {
+        $this->logger->error($message, [
+            'order_id' => $order->getId(),
+            'code' => $throwable->getCode(),
+            'message' => $throwable->getMessage(),
+            'trace' => $throwable->getTraceAsString(),
+        ]);
+    }
+
+    private function logFailureCause(string $message, OrderInterface $order, \Exception $exception): void
+    {
+        $this->logger->error($message, [
+            'order_id' => $order->getId(),
+            'exception_class' => $exception::class,
+            'code' => $exception->getCode(),
+            'message' => $exception->getMessage(),
+        ]);
+    }
+
+    private function successReturnUrl(OrderInterface $order): string
+    {
+        return $this->redirectToRoute('sylius_shop_order_thank_you', ['_locale' => $order->getLocaleCode()])->getTargetUrl();
+    }
+
+    private function failureReturnUrl(OrderInterface $order): string
+    {
+        return $this->getApplePayNextRoute($order)->getTargetUrl();
+    }
+
+    private function cancelReturnUrl(OrderInterface $order): string
+    {
+        return $this->getApplePayNextRoute($order)->getTargetUrl();
     }
 
     private function getApplePayNextRoute(OrderInterface $resource): RedirectResponse
     {
-        $redirect = $this->redirectToRoute('sylius_shop_checkout_select_payment', ['_locale' => $resource->getLocaleCode()]);
+        $route = 'sylius_shop_checkout_select_payment';
+        $parameters = ['_locale' => $resource->getLocaleCode()];
 
-        if (OrderCheckoutStates::STATE_COMPLETED === $resource->getCheckoutState()) {
-            $redirect = $this->redirectToRoute('sylius_shop_order_show', [
+        if (
+            OrderCheckoutStates::STATE_COMPLETED === $resource->getCheckoutState() ||
+            OrderInterface::STATE_NEW === $resource->getState()
+        ) {
+            $route = 'sylius_shop_order_show';
+            $parameters = [
                 'tokenValue' => $resource->getTokenValue(),
                 '_locale' => $resource->getLocaleCode(),
-            ]);
+            ];
         }
 
-        if (OrderInterface::STATE_NEW === $resource->getState()) {
-            $redirect = $this->redirectToRoute('sylius_shop_order_show', [
-                'tokenValue' => $resource->getTokenValue(),
-                '_locale' => $resource->getLocaleCode(),
-            ]);
-        }
+        $this->logger->debug('[Payplug] Redirect', ['route' => $route]);
 
-        $this->logger->debug('[Payplug] Redirect', ['redirect' => $redirect, 'targetUrl' => $redirect->getTargetUrl()]);
-
-        return $redirect;
+        return $this->redirectToRoute($route, $parameters);
     }
 }

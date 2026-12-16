@@ -1,8 +1,7 @@
 {% set form = hookable_metadata.context.form %}
-{% set method = hookable_metadata.context.method %}
 {% set order = hookable_metadata.context.order %}
 
-{% set applePaySettings = {
+{% set apple_pay_settings = {
     'countryCode': sylius.channel.defaultLocale.code|length == 2 ? sylius.channel.defaultLocale.code : sylius.channel.defaultLocale.code|slice(3, 2),
     'currencyCode': sylius.channel.baseCurrency.code,
     'merchantCapabilities': ['supports3DS'],
@@ -18,7 +17,7 @@
 <div
     {{ stimulus_controller('@payplug/sylius-payplug-plugin/apple-pay', {
         'paymentInputId': form.vars.id,
-        'settings': applePaySettings,
+        'settings': apple_pay_settings,
         'notice': 'payplug_sylius_payplug_plugin.ui.apple_pay_not_available'|trans
     })|stimulus_controller('@payplug/sylius-payplug-plugin/payment-logo', {
         'inputId': form.vars.id,
@@ -32,8 +31,8 @@
                       buttonstyle="black"
                       type="pay"
                       locale="{{ app.request.locale }}"
-                      data-validate-merchant-route="{{ path('payplug_shop_checkout_apple_prepare', {'id': order.id}) }}"
-                      data-payment-authorized-route="{{ path('payplug_shop_checkout_apple_confirm', {'id': order.id}) }}"
-                      data-session-cancel-route="{{ path('payplug_shop_checkout_apple_cancel', {'id': order.id}) }}"
+                      data-validate-merchant-route="{{ path('payplug_shop_checkout_apple_prepare', {'tokenValue': order.tokenValue}) }}"
+                      data-payment-authorized-route="{{ path('payplug_shop_checkout_apple_confirm', {'tokenValue': order.tokenValue}) }}"
+                      data-session-cancel-route="{{ path('payplug_shop_checkout_apple_cancel', {'tokenValue': order.tokenValue}) }}"
     ></apple-pay-button>
 </div>
