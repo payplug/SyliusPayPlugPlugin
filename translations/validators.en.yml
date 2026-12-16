@@ -81,3 +81,14 @@ payplug_sylius_payplug_plugin:
         oney_choice_required: Choose the Oney installment plan.
         card_not_available: This saved card cannot be used for this payment.
         card_requires_customer: Log in to pay with a saved card.
+    card_submission:
+        invalid_token: The card token is missing or invalid.
+        invalid_brand: This card brand is not accepted.
+        invalid_card_holder_name: The cardholder name must be between 5 and 45 characters, without control characters.
+        invalid_field: This card field is unknown or has an invalid value.
+        action_not_capture: "Card fields are only accepted with the \"capture\" action."
+        hosted_fields_not_enabled: This payment method does not accept a card token.
+        payment_method_mismatch: The payment method must be the one chosen for the order.
+        payment_not_payable: This payment can no longer be paid.
+        payment_in_progress: A payment attempt is already in progress for this order.
+        payment_choice_conflict: Card fields cannot be sent with another payment choice.

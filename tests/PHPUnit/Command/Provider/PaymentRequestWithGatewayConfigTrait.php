@@ -23,6 +23,7 @@ trait PaymentRequestWithGatewayConfigTrait
     private function paymentRequestWithConfig(
         ?array $gatewayConfig,
         array $details = [],
+        mixed $payload = null,
     ): PaymentRequestInterface&MockObject
     {
         $method = $this->createMock(PaymentMethodInterface::class);
@@ -40,6 +41,7 @@ trait PaymentRequestWithGatewayConfigTrait
         $paymentRequest = $this->createMock(PaymentRequestInterface::class);
         $paymentRequest->method('getPayment')->willReturn($payment);
         $paymentRequest->method('getId')->willReturn('1');
+        $paymentRequest->method('getPayload')->willReturn($payload);
 
         return $paymentRequest;
     }

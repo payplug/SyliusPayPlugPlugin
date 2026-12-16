@@ -32,6 +32,9 @@ final class PaymentRequestPayloadReader
 
     public const CANCEL_URL_KEY = 'cancel_url';
 
+    /** Asks for a PayPlug payment paid with the Integrated Payment library; `true` is its only value. */
+    public const INTEGRATED_PAYMENT_KEY = 'integrated_payment';
+
     private const FACTORIES = [
         PayPlugGatewayFactory::FACTORY_NAME,
         OneyGatewayFactory::FACTORY_NAME,
@@ -70,7 +73,7 @@ final class PaymentRequestPayloadReader
         $violations = [];
         foreach ($payload as $key => $value) {
             $key = (string) $key;
-            $code = isset($schema[$key]) ? $this->validate($value, ...$schema[$key]) : InvalidPaymentRequestPayloadException::UNKNOWN_KEY;
+            $code = $this->validateKey($key, $value, $schema, $factoryName);
             if (null !== $code) {
                 $violations[] = ['code' => $code, 'path' => 'payload.' . $key];
             }
@@ -83,6 +86,7 @@ final class PaymentRequestPayloadReader
         return new PaymentRequestPayload(
             oneyPaymentChoice: $this->stringValue($payload, self::ONEY_CHOICE_KEY),
             payplugCardChoice: $this->stringValue($payload, self::CARD_CHOICE_KEY),
+            integratedPayment: true === ($payload[self::INTEGRATED_PAYMENT_KEY] ?? null),
         );
     }
 
@@ -105,6 +109,21 @@ final class PaymentRequestPayloadReader
         $plans = OneyGatewayFactory::PAYMENT_CHOICES_FEES_FOR[$feesFor] ?? [];
         if (!\in_array($choice, array_map(static fn (string $plan): string => 'oney_' . $plan, $plans), true)) {
             throw InvalidPaymentRequestPayloadException::single(InvalidPaymentRequestPayloadException::INVALID_VALUE, 'payload.' . self::ONEY_CHOICE_KEY);
+        }
+    }
+
+    /**
+     * Only a `payplug` gateway in the Integrated Payment display mode pays with the Integrated
+     * Payment library.
+     *
+     * @throws InvalidPaymentRequestPayloadException
+     */
+    public function assertIntegratedPaymentOffered(
+        PaymentRequestPayload $payload,
+        ?GatewayConfigInterface $gatewayConfig,
+    ): void {
+        if ($payload->integratedPayment && !PayPlugGatewayFactory::isIntegratedPaymentConfig($gatewayConfig)) {
+            throw InvalidPaymentRequestPayloadException::single(InvalidPaymentRequestPayloadException::INVALID_VALUE, 'payload.' . self::INTEGRATED_PAYMENT_KEY);
         }
     }
 
@@ -139,6 +158,22 @@ final class PaymentRequestPayloadReader
             ],
             default => [],
         };
+    }
+
+    /**
+     * @param array<string, array{0: int, 1: callable(string): bool, 2?: bool}> $schema
+     */
+    private function validateKey(string $key, mixed $value, array $schema, ?string $factoryName): ?string
+    {
+        if (isset($schema[$key])) {
+            return $this->validate($value, ...$schema[$key]);
+        }
+
+        if (self::INTEGRATED_PAYMENT_KEY === $key && PayPlugGatewayFactory::FACTORY_NAME === $factoryName) {
+            return true === $value ? null : InvalidPaymentRequestPayloadException::INVALID_VALUE;
+        }
+
+        return InvalidPaymentRequestPayloadException::UNKNOWN_KEY;
     }
 
     /**

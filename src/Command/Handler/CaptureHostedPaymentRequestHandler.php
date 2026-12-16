@@ -7,6 +7,8 @@ namespace PayPlug\SyliusPayPlugPlugin\Command\Handler;
 use PayPlug\SyliusPayPlugPlugin\Command\CaptureHostedPaymentRequest;
 use PayPlug\SyliusPayPlugPlugin\Command\PaymentCaptureFlow;
 use PayPlug\SyliusPayPlugPlugin\Exception\InvalidFrontUrlException;
+use PayPlug\SyliusPayPlugPlugin\PaymentProcessing\HostedFieldsCaptureData;
+use PayPlug\SyliusPayPlugPlugin\Resolver\LockedPaymentRequestResolver;
 use PayPlug\SyliusPayPlugPlugin\Upc\AuthorizationDetails;
 use PayPlug\SyliusPayPlugPlugin\Upc\CardDataFromPaymentMethodExtractor;
 use PayPlug\SyliusPayPlugPlugin\Upc\OperationStatusFetcherInterface;
@@ -19,7 +21,6 @@ use PayplugUnifiedCore\Exceptions\ApiException;
 use PayplugUnifiedCore\Exceptions\InvalidHostedFieldException;
 use Psr\Log\LoggerInterface;
 use Sylius\Abstraction\StateMachine\StateMachineInterface;
-use Sylius\Bundle\PaymentBundle\Provider\PaymentRequestProviderInterface;
 use Sylius\Component\Core\Model\PaymentInterface;
 use Sylius\Component\Payment\Model\PaymentMethodInterface;
 use Sylius\Component\Payment\Model\PaymentRequestInterface;
@@ -30,7 +31,7 @@ use Symfony\Component\Messenger\Attribute\AsMessageHandler;
 final class CaptureHostedPaymentRequestHandler
 {
     public function __construct(
-        private PaymentRequestProviderInterface $paymentRequestProvider,
+        private LockedPaymentRequestResolver $paymentRequestResolver,
         private StateMachineInterface $stateMachine,
         private UnifiedApiPaymentCreatorInterface $unifiedApiPaymentCreator,
         private OperationStatusFetcherInterface $operationStatusFetcher,
@@ -43,10 +44,28 @@ final class CaptureHostedPaymentRequestHandler
 
     public function __invoke(CaptureHostedPaymentRequest $captureHostedPaymentRequest): void
     {
-        $paymentRequest = $this->paymentRequestProvider->provide($captureHostedPaymentRequest);
+        $paymentRequest = $this->paymentRequestResolver->resolve($captureHostedPaymentRequest);
+        if (null === $paymentRequest) {
+            return;
+        }
+
+        // The token is dropped once the capture ran, and a payment is charged only once: a message
+        // handled after another one created the payment has nothing left to capture.
+        if (\is_string($paymentRequest->getPayment()->getDetails()['hosted_fields_created_at'] ?? null)) {
+            $this->stateMachine->apply($paymentRequest, PaymentRequestTransitions::GRAPH, PaymentRequestTransitions::TRANSITION_COMPLETE);
+
+            return;
+        }
+
+        $this->capture($paymentRequest);
+    }
+
+    private function capture(PaymentRequestInterface $paymentRequest): void
+    {
         /** @var PaymentInterface $payment */
         $payment = $paymentRequest->getPayment();
         $details = $payment->getDetails();
+        $detailsWithoutToken = \array_diff_key($details, ['hosted_fields_token' => true]);
 
         try {
             $method = $this->contextBuilder->resolvePaymentMethod($payment);
@@ -63,16 +82,14 @@ final class CaptureHostedPaymentRequestHandler
                 $accountId,
             );
 
-            $this->logger->debug('[PayPlug debug] Unified API hosted payment request payload.', [
-                'payload' => $dto->createPayloadBody(),
-            ]);
-
             $output = $this->unifiedApiPaymentCreator->createPayment($dto, $method);
         } catch (InvalidFrontUrlException $e) {
+            $payment->setDetails($detailsWithoutToken);
             $this->outcomeApplier->rejectFrontUrl($paymentRequest, $e, PaymentCaptureFlow::Hosted);
 
             return;
         } catch (ApiException | InvalidHostedFieldException | \LogicException $e) {
+            $payment->setDetails($detailsWithoutToken);
             $this->outcomeApplier->failPaymentRequest($paymentRequest, $payment, $e, PaymentCaptureFlow::Hosted);
 
             return;
@@ -80,7 +97,7 @@ final class CaptureHostedPaymentRequestHandler
 
         $hostedFieldsIds = $this->contextBuilder->resolveHostedFieldsIds($output->body);
         $createdDetails = [
-            ...$details,
+            ...$detailsWithoutToken,
             'hosted_fields_created_at' => (new \DateTimeImmutable())->format(\DateTimeInterface::ATOM),
             ...$hostedFieldsIds,
         ];
@@ -113,6 +130,19 @@ final class CaptureHostedPaymentRequestHandler
     }
 
     /**
+     * Any other value is refused by PayPlug with a 400, while a payment without a brand is accepted.
+     *
+     * @param mixed[] $details
+     */
+    private function resolveSelectedBrand(array $details): ?string
+    {
+        $brand = $details['hosted_fields_selected_brand'] ?? null;
+        $brand = \is_string($brand) ? \strtoupper(\trim($brand)) : '';
+
+        return \in_array($brand, HostedFieldsCaptureData::ALLOWED_BRANDS, true) ? $brand : null;
+    }
+
+    /**
      * @param mixed[] $details
      * @param array{0: int, 1: string} $amountAndCurrency
      */
@@ -120,6 +150,7 @@ final class CaptureHostedPaymentRequestHandler
         PaymentRequestInterface $paymentRequest,
         PaymentInterface $payment,
         array $details,
+        #[\SensitiveParameter]
         string $hfToken,
         array $amountAndCurrency,
         string $accountId,
@@ -130,8 +161,7 @@ final class CaptureHostedPaymentRequestHandler
 
         $common = $this->contextBuilder->buildCommonFields($accountId, $amount, $currencyCode, $paymentRequest, $order);
 
-        $selectedBrand = $details['hosted_fields_selected_brand'] ?? null;
-        $hasSelectedBrand = \is_string($selectedBrand) && '' !== $selectedBrand;
+        $selectedBrand = $this->resolveSelectedBrand($details);
         $cardHolderName = $details['hosted_fields_card_holder_name'] ?? null;
         $fullName = \is_string($cardHolderName) && '' !== $cardHolderName
             ? $cardHolderName
@@ -145,7 +175,7 @@ final class CaptureHostedPaymentRequestHandler
         if ($hasFullName) {
             $cardDetails['fullName'] = $fullName;
         }
-        if ($hasSelectedBrand) {
+        if (null !== $selectedBrand) {
             $cardDetails['selectedBrand'] = $selectedBrand;
         }
 

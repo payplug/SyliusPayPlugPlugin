@@ -50,12 +50,12 @@ final class SyliusUnifiedApiHttpClient implements IUnifiedApiHttpClient
 
         $options['timeout'] = self::REQUEST_TIMEOUT_SECONDS;
 
-        $this->logger->debug('[PayPlug debug] Unified API raw request.', [
+        $this->logger->debug('[PayPlug debug] Unified API raw request.', LogRedactor::redact([
             'method' => $method,
             'url' => $url,
             'headers' => $options['headers'] ?? [],
             'json' => $options['json'] ?? null,
-        ]);
+        ]));
 
         try {
             $response = $this->httpClient->request($method, $url, $options);
@@ -64,7 +64,7 @@ final class SyliusUnifiedApiHttpClient implements IUnifiedApiHttpClient
 
             $this->logger->debug('[PayPlug debug] Unified API raw response.', [
                 'status' => $status,
-                'body' => $body,
+                'body' => LogRedactor::maskValuesOf($options, $body),
             ]);
 
             return [
@@ -73,7 +73,7 @@ final class SyliusUnifiedApiHttpClient implements IUnifiedApiHttpClient
             ];
         } catch (TransportExceptionInterface $e) {
             $this->logger->debug('[PayPlug debug] Unified API transport exception.', [
-                'message' => $e->getMessage(),
+                'message' => LogRedactor::maskValuesOf($options, $e->getMessage()),
             ]);
 
             return ['status' => 0, 'body' => $e->getMessage()];
