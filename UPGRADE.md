@@ -196,6 +196,74 @@ The three routes also refuse an order that is already paid, with their usual JSO
 (`success: false`, 200 for `prepare` and `cancel`, 400 for `complete`), whose `data.returnUrl` is the
 order page. A failed `complete` no longer returns the exception message in `data.message`.
 
+# Integrated Payment initialisation route (PRE-3978)
+
+The route `payplug_sylius_integrated_payment_init`
+(`/{_locale}/payplug/integrated-payment/init/{paymentMethodId}`) now accepts `POST` only, the method
+the plugin's own JavaScript uses. A `GET` gets a 405.
+
+It also requires a CSRF token bound to the order, in the `_csrf_token` parameter of the request body
+(form-encoded, not in the URL). The check is skipped when the application runs with Symfony's CSRF
+protection off.
+
+A refusal is a JSON body, without any payment created at PayPlug nor any change to the stored
+payment details:
+
+| Status | Body | Reason |
+| --- | --- | --- |
+| 403 | `{"error": "invalid_csrf_token"}` | the CSRF token is missing, invalid or issued for another order |
+| 409 | `{"error": "order_already_paid"}` | the order is already paid |
+| 409 | `{"error": "payment_not_payable"}` | the last payment of the order is not in the `cart` or `new` state, or its PayPlug payment is already paid or authorized |
+| 503 | `{"error": "payment_status_unavailable"}` | the payment already has a PayPlug payment whose status could not be read |
+
+What to do on upgrade:
+
+- **If your theme overrides `@PayPlugSyliusPayPlugPlugin/shop/integrated/index.html.twig`**, Integrated
+  Payment stops working until the template gives the token to the script. Add, before the `<script>`
+  that declares `payplug_integrated_payment_params`:
+
+  ```twig
+  {% set init_csrf_token = order is defined ? payplug_integrated_payment_csrf_token(order) : null %}
+  ```
+
+  and inside `payplug_integrated_payment_params`:
+
+  ```twig
+  {% if init_csrf_token is not null %}
+  csrf_token: '{{ init_csrf_token|e('js') }}',
+  {% endif %}
+  error: {
+    generic: '{{ 'payplug_sylius_payplug_plugin.ui.integrated_payment.payment_error.generic'|trans|e('js') }}',
+    order_already_paid: '{{ 'payplug_sylius_payplug_plugin.ui.integrated_payment.payment_error.order_already_paid'|trans|e('js') }}',
+  },
+  ```
+
+  and above the `#paid` button, the area where the error messages are shown:
+
+  ```twig
+  <div
+      class="payplugIntegratedPayment__error payplugIntegratedPayment__error--payment payplugIntegratedPayment__error--hide"
+      role="alert"
+      {{ stimulus_target('@payplug/sylius-payplug-plugin/integrated-payment', 'error') }}
+  ></div>
+  ```
+
+  Without `error` or this area the payment still works, but a failure shows no message.
+- **If your theme overrides `integrated-payment_controller.js`**, Integrated Payment stops working until
+  the script sends the token:
+
+  ```js
+  fetch(payplug_integrated_payment_params.routes.init_payment, {
+    method: 'POST',
+    body: new URLSearchParams({ _csrf_token: payplug_integrated_payment_params.csrf_token ?? '' }),
+  });
+  ```
+
+  Check the response status before reading `payment_id`: a refusal has no `payment_id`. The
+  `toggleLoader()` method of the controller is replaced by `showLoader(isVisible)`.
+- If your own code calls this route, do the same, with a token issued by the
+  `payplug_integrated_payment_csrf_token(order)` Twig function for the shopper's session.
+
 # Upgrading from 1.0.0
 
 1. Skip the faulty migration

@@ -165,6 +165,8 @@ payplug_sylius_payplug_plugin:
             exp.title: "MM/AA"
             exp.error: "Date d'expiration invalide."
             empty: 'Champ obligatoire.'
+            payment_error.generic: 'Votre paiement n’a pas pu aboutir. Veuillez réessayer dans quelques instants ou recharger la page. Si le problème persiste, contactez-nous.'
+            payment_error.order_already_paid: 'Cette commande est déjà payée. Vous n’avez pas besoin de payer à nouveau.'
             scheme.label: 'Votre carte'
             save_card.label: 'Enregistrer ma carte bancaire'
             place_order.label: 'Confirmer le paiement'
