@@ -18,6 +18,14 @@ final class ScalapayWidgetEnvironmentTest extends TestCase
     }
 
     /**
+     * @dataProvider platforms
+     */
+    public function testNameIsExplicitOnEveryPlatform(string $oauthBaseUrl, ?string $environment): void
+    {
+        self::assertSame($environment ?? 'production', (new ScalapayWidgetEnvironment($oauthBaseUrl))->name());
+    }
+
+    /**
      * @return iterable<string, array{0: string, 1: string|null}>
      */
     public static function platforms(): iterable

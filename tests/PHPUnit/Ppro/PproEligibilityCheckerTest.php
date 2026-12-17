@@ -64,6 +64,43 @@ final class PproEligibilityCheckerTest extends TestCase
         self::assertNull($this->checker->isEligible($paymentMethod, 1000, 'EUR', 'BE'));
     }
 
+    public function testStoredConfigReturnsTheLimitsCapturedInTheCurrentMode(): void
+    {
+        $this->logger->expects(self::never())->method('warning');
+
+        $config = $this->checker->storedConfig($this->paymentMethod(['live' => false, 'payment_method' => $this->block()]));
+
+        self::assertNotNull($config);
+        self::assertSame(30, $config->effectiveMin());
+    }
+
+    /**
+     * @dataProvider unusableStoredConfigsProvider
+     *
+     * @param array<string, mixed> $config
+     */
+    public function testStoredConfigIsNullWhenTheLimitsAreNotUsable(array $config): void
+    {
+        self::assertNull($this->checker->storedConfig($this->paymentMethod($config)));
+    }
+
+    /**
+     * @return iterable<string, array{array<string, mixed>}>
+     */
+    public static function unusableStoredConfigsProvider(): iterable
+    {
+        yield 'nothing stored' => [[]];
+        yield 'limits never captured' => [['payment_method' => ['configured_amount' => ['min' => 1000, 'max' => 5000]]]];
+        yield 'captured in the other mode' => [['live' => true, 'payment_method' => ['live' => false, 'refreshed_at' => self::NOW]]];
+    }
+
+    public function testStoredConfigLogsAMalformedBlock(): void
+    {
+        $this->logger->expects(self::once())->method('warning');
+
+        self::assertNull($this->checker->storedConfig($this->paymentMethod(['payment_method' => ['default_amount' => ['min' => 'abc']]])));
+    }
+
     public function testNonEurCurrencyIsHidden(): void
     {
         self::assertFalse($this->checker->isEligible($this->paymentMethod([]), 1000, 'USD', null));

@@ -8,14 +8,20 @@ use Payplug\Exception\ConnectionException;
 use PayPlug\SyliusPayPlugPlugin\Exception\GatewayAccountUnavailableException;
 use PayPlug\SyliusPayPlugPlugin\Exception\GatewayConfigurationException;
 use PayPlug\SyliusPayPlugPlugin\Gateway\PayPlugGatewayFactory;
+use PayPlug\SyliusPayPlugPlugin\Ppro\PproEligibilityChecker;
 use PayPlug\SyliusPayPlugPlugin\Provider\PaymentConfiguration\PayplugPaymentConfigurationProvider;
 use PayPlug\SyliusPayPlugPlugin\Resolver\GatewayAccountResolverInterface;
+use PayPlug\SyliusPayPlugPlugin\Scalapay\ScalapayShopConfigurationProvider;
+use PayPlug\SyliusPayPlugPlugin\Scalapay\ScalapayWidgetEnvironment;
 use PHPUnit\Framework\MockObject\MockObject;
 use PHPUnit\Framework\TestCase;
 use Psr\Log\LoggerInterface;
+use Psr\Log\NullLogger;
+use Sylius\Component\Core\Model\OrderInterface;
 use Sylius\Component\Core\Model\PaymentInterface;
 use Sylius\Component\Core\Model\PaymentMethodInterface;
 use Sylius\Component\Payment\Model\GatewayConfigInterface;
+use Symfony\Component\Clock\MockClock;
 use Symfony\Component\HttpKernel\Exception\ServiceUnavailableHttpException;
 
 final class PayplugPaymentConfigurationProviderTest extends TestCase
@@ -46,11 +52,6 @@ final class PayplugPaymentConfigurationProviderTest extends TestCase
     public function testSupports_trueForEachPayplugFactory(string $factoryName): void
     {
         self::assertTrue($this->provider()->supports($this->paymentMethod($factoryName)));
-    }
-
-    public function testSupports_falseForScalapay(): void
-    {
-        self::assertFalse($this->provider()->supports($this->paymentMethod('payplug_scalapay')));
     }
 
     /**
@@ -244,7 +245,60 @@ final class PayplugPaymentConfigurationProviderTest extends TestCase
     {
         $this->accountResolver->expects(self::never())->method('isTestMode');
 
-        self::assertSame([], $this->provider()->provideConfiguration($this->payment('payplug_scalapay', [])));
+        self::assertSame([], $this->provider()->provideConfiguration($this->payment('payplug_unknown', [])));
+    }
+
+    // -------------------------------------------------------------------------
+    // provideConfiguration(): Scalapay
+    // -------------------------------------------------------------------------
+
+    public function testProvide_scalapayReturnsTheWidgetConfigurationOfTheOrder(): void
+    {
+        $this->accountResolver->method('isTestMode')->willReturn(true);
+        $this->accountResolver->expects(self::never())->method('companyId');
+        $this->accountResolver->expects(self::never())->method('oneyLimits');
+        $order = $this->createMock(OrderInterface::class);
+        $order->method('getTotal')->willReturn(10000);
+        $order->method('getCurrencyCode')->willReturn('EUR');
+        $order->method('getLocaleCode')->willReturn('it_IT');
+        $payment = $this->payment('payplug_scalapay', [
+            'live' => false,
+            'payment_method' => [
+                'enabled' => true,
+                'default_amount' => ['min' => 500, 'max' => 200000],
+                'live' => false,
+                'refreshed_at' => '2026-11-19T09:00:00+00:00',
+                'merchant_token' => 'TESTTOKEN1',
+            ],
+        ]);
+        $payment->method('getOrder')->willReturn($order);
+
+        self::assertSame(
+            [
+                'gatewayType' => 'payplug_scalapay',
+                'testMode' => true,
+                'merchantToken' => 'TESTTOKEN1',
+                'environment' => 'integration',
+                'language' => 'it',
+                'widget' => [
+                    'product' => ['enabled' => false, 'amountSelector' => null],
+                    'cart' => ['enabled' => false, 'amountSelector' => null],
+                    'checkout' => ['enabled' => false, 'amountSelector' => null],
+                ],
+                'eligibility' => ['eligible' => true, 'reasons' => [], 'currency' => 'EUR', 'minAmount' => 500, 'maxAmount' => 200000],
+            ],
+            $this->provider()->provideConfiguration($payment),
+        );
+    }
+
+    public function testProvide_scalapayWithoutOrderReturnsOnlyTypeAndTestMode(): void
+    {
+        $this->accountResolver->method('isTestMode')->willReturn(false);
+
+        self::assertSame(
+            ['gatewayType' => 'payplug_scalapay', 'testMode' => false],
+            $this->provider()->provideConfiguration($this->payment('payplug_scalapay', [])),
+        );
     }
 
     // -------------------------------------------------------------------------
@@ -343,7 +397,7 @@ final class PayplugPaymentConfigurationProviderTest extends TestCase
      */
     public static function supportedFactoriesProvider(): iterable
     {
-        foreach (['payplug', 'payplug_oney', 'payplug_bancontact', 'payplug_apple_pay', 'payplug_american_express', 'payplug_wero'] as $factoryName) {
+        foreach (['payplug', 'payplug_oney', 'payplug_bancontact', 'payplug_apple_pay', 'payplug_american_express', 'payplug_wero', 'payplug_scalapay'] as $factoryName) {
             yield $factoryName => [$factoryName];
         }
     }
@@ -386,6 +440,10 @@ final class PayplugPaymentConfigurationProviderTest extends TestCase
             self::INTEGRATED_PAYMENT_SDK_URL,
             $integratedPaymentDomain,
             $this->logger,
+            new ScalapayShopConfigurationProvider(
+                new PproEligibilityChecker(new NullLogger(), new MockClock('2026-11-19T09:00:00+00:00')),
+                new ScalapayWidgetEnvironment('https://api-qa.payplug.com'),
+            ),
         );
     }
 
@@ -404,6 +462,7 @@ final class PayplugPaymentConfigurationProviderTest extends TestCase
         $paymentMethod = $this->createMock(PaymentMethodInterface::class);
         $paymentMethod->method('getGatewayConfig')->willReturn($gatewayConfig);
         $paymentMethod->method('getCode')->willReturn($code);
+        $paymentMethod->method('isEnabled')->willReturn(true);
 
         return $paymentMethod;
     }

@@ -131,6 +131,52 @@ final class GatewayAccountResolverTest extends TestCase
         self::assertNull($this->resolver->oneyLimits($paymentMethod, 'EUR'));
     }
 
+    public function testOneyPermission_trueWhenTheAccountCanUseOney(): void
+    {
+        $paymentMethod = $this->paymentMethodWithAccount(['is_live' => true, 'permissions' => ['can_use_oney' => true]]);
+
+        self::assertTrue($this->resolver->oneyPermission($paymentMethod));
+    }
+
+    /**
+     * @dataProvider missingOneyPermissionProvider
+     *
+     * @param array<string, mixed> $account
+     */
+    public function testOneyPermission_falseWhenThePermissionIsNotGranted(array $account): void
+    {
+        $paymentMethod = $this->paymentMethodWithAccount($account);
+
+        self::assertFalse($this->resolver->oneyPermission($paymentMethod));
+    }
+
+    public function testOneyAllowedCountries_returnsTheAccountCountries(): void
+    {
+        $paymentMethod = $this->paymentMethodWithAccount($this->oneyAccount());
+
+        self::assertSame(['FR', 'IT'], $this->resolver->oneyAllowedCountries($paymentMethod));
+    }
+
+    /**
+     * @dataProvider malformedAllowedCountriesProvider
+     */
+    public function testOneyAllowedCountries_returnsNullWhenTheListIsMissingOrMalformed(mixed $allowedCountries): void
+    {
+        $paymentMethod = $this->paymentMethodWithAccount([
+            'is_live' => true,
+            'configuration' => ['oney' => ['allowed_countries' => $allowedCountries]],
+        ]);
+
+        self::assertNull($this->resolver->oneyAllowedCountries($paymentMethod));
+    }
+
+    public function testOneyAllowedCountries_returnsNullWhenTheAccountHasNoOneyConfiguration(): void
+    {
+        $paymentMethod = $this->paymentMethodWithAccount(['is_live' => true]);
+
+        self::assertNull($this->resolver->oneyAllowedCountries($paymentMethod));
+    }
+
     public function testGetAccountIsCalledOnlyOncePerPaymentMethodWithinTheInstance(): void
     {
         $paymentMethod = $this->createMock(PaymentMethodInterface::class);
@@ -141,6 +187,8 @@ final class GatewayAccountResolverTest extends TestCase
         $this->resolver->isTestMode($paymentMethod);
         $this->resolver->companyId($paymentMethod);
         $this->resolver->oneyLimits($paymentMethod, 'EUR');
+        $this->resolver->oneyPermission($paymentMethod);
+        $this->resolver->oneyAllowedCountries($paymentMethod);
     }
 
     public function testEachPaymentMethodTriggersItsOwnLookup(): void
@@ -251,6 +299,29 @@ final class GatewayAccountResolverTest extends TestCase
         yield 'test mode' => [static fn (GatewayAccountResolver $resolver, PaymentMethodInterface $paymentMethod): bool => $resolver->isTestMode($paymentMethod)];
         yield 'company id' => [static fn (GatewayAccountResolver $resolver, PaymentMethodInterface $paymentMethod): string => $resolver->companyId($paymentMethod)];
         yield 'oney limits' => [static fn (GatewayAccountResolver $resolver, PaymentMethodInterface $paymentMethod): ?array => $resolver->oneyLimits($paymentMethod, 'EUR')];
+        yield 'oney permission' => [static fn (GatewayAccountResolver $resolver, PaymentMethodInterface $paymentMethod): bool => $resolver->oneyPermission($paymentMethod)];
+        yield 'oney allowed countries' => [static fn (GatewayAccountResolver $resolver, PaymentMethodInterface $paymentMethod): ?array => $resolver->oneyAllowedCountries($paymentMethod)];
+    }
+
+    /**
+     * @return iterable<string, array{array<string, mixed>}>
+     */
+    public static function missingOneyPermissionProvider(): iterable
+    {
+        yield 'permission false' => [['is_live' => true, 'permissions' => ['can_use_oney' => false]]];
+        yield 'permission missing' => [['is_live' => true, 'permissions' => ['can_save_cards' => true]]];
+        yield 'no permissions block' => [['is_live' => true]];
+        yield 'permissions not an array' => [['is_live' => true, 'permissions' => 'can_use_oney']];
+    }
+
+    /**
+     * @return iterable<string, array{mixed}>
+     */
+    public static function malformedAllowedCountriesProvider(): iterable
+    {
+        yield 'missing' => [null];
+        yield 'string' => ['FR'];
+        yield 'list with a non-string' => [['FR', 33]];
     }
 
     /**
@@ -277,6 +348,7 @@ final class GatewayAccountResolverTest extends TestCase
                 'oney' => [
                     'min_amounts' => ['EUR' => 10000],
                     'max_amounts' => ['EUR' => 300000],
+                    'allowed_countries' => ['FR', 'IT'],
                 ],
             ],
         ];

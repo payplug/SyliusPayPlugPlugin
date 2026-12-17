@@ -4,14 +4,18 @@ declare(strict_types=1);
 
 namespace Tests\PayPlug\SyliusPayPlugPlugin\PHPUnit\Config;
 
+use PayPlug\SyliusPayPlugPlugin\Ppro\PproEligibilityChecker;
 use PayPlug\SyliusPayPlugPlugin\Provider\PaymentConfiguration\PayplugPaymentConfigurationProvider;
 use PayPlug\SyliusPayPlugPlugin\Resolver\GatewayAccountResolverInterface;
+use PayPlug\SyliusPayPlugPlugin\Scalapay\ScalapayShopConfigurationProvider;
+use PayPlug\SyliusPayPlugPlugin\Scalapay\ScalapayWidgetEnvironment;
 use PHPUnit\Framework\TestCase;
 use Psr\Log\NullLogger;
 use Sylius\Bundle\ApiBundle\Provider\CompositePaymentConfigurationProvider;
 use Sylius\Component\Core\Model\PaymentInterface;
 use Sylius\Component\Core\Model\PaymentMethodInterface;
 use Sylius\Component\Payment\Model\GatewayConfigInterface;
+use Symfony\Component\Clock\MockClock;
 
 final class PaymentConfigurationProviderWiringTest extends TestCase
 {
@@ -33,12 +37,15 @@ final class PaymentConfigurationProviderWiringTest extends TestCase
         self::assertSame([], $this->composite($this->createMock(GatewayAccountResolverInterface::class))->provide($payment));
     }
 
-    public function testScalapayStillReturnsEmptyArray(): void
+    public function testCompositeDelegatesScalapayToTheProvider(): void
     {
         $accountResolver = $this->createMock(GatewayAccountResolverInterface::class);
-        $accountResolver->expects(self::never())->method('isTestMode');
+        $accountResolver->method('isTestMode')->willReturn(true);
 
-        self::assertSame([], $this->composite($accountResolver)->provide($this->payment('payplug_scalapay')));
+        self::assertSame(
+            ['gatewayType' => 'payplug_scalapay', 'testMode' => true],
+            $this->composite($accountResolver)->provide($this->payment('payplug_scalapay')),
+        );
     }
 
     public function testCompositeDelegatesToTheProviderForAPayplugMethod(): void
@@ -55,7 +62,17 @@ final class PaymentConfigurationProviderWiringTest extends TestCase
     private function composite(GatewayAccountResolverInterface $accountResolver): CompositePaymentConfigurationProvider
     {
         return new CompositePaymentConfigurationProvider([
-            new PayplugPaymentConfigurationProvider($accountResolver, 'https://hf.example.test', 'https://ip.example.test', '', new NullLogger()),
+            new PayplugPaymentConfigurationProvider(
+                $accountResolver,
+                'https://hf.example.test',
+                'https://ip.example.test',
+                '',
+                new NullLogger(),
+                new ScalapayShopConfigurationProvider(
+                    new PproEligibilityChecker(new NullLogger(), new MockClock()),
+                    new ScalapayWidgetEnvironment('https://api.payplug.com'),
+                ),
+            ),
         ]);
     }
 
