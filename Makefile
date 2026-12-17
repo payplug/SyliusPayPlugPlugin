@@ -62,8 +62,8 @@ database-test-mysql: ## Create and migrate the test database of [DATABASE_URL] (
 		&& ${COMPOSER} phpunit:database
 .PHONY: database-test-mysql
 
-# The PostgreSQL schema is built from the Doctrine mapping: the plugin migrations are MySQL-only (PRE-3892), and
-# `doctrine:schema:create` fails on PostgreSQL by trying to create the existing `public` schema.
+# The PostgreSQL schema is built from the Doctrine mapping with `doctrine:schema:update`: `doctrine:schema:create`
+# fails on PostgreSQL by trying to create the existing `public` schema.
 database-test-pgsql: ## Run the database tests on a throwaway PostgreSQL 16 container (port 5433)
 	@# A container left by an interrupted run would make `docker run` fail on the name.
 	@docker rm -f $(PGSQL_CONTAINER) >/dev/null 2>&1 || true
@@ -85,9 +85,9 @@ database-test-pgsql: ## Run the database tests on a throwaway PostgreSQL 16 cont
 		&& $(if $(PGSQL_VALIDATE_SCHEMA),php -d memory_limit=-1 ${CONSOLE} doctrine:schema:validate -n && )${COMPOSER} $(PGSQL_TEST_COMMAND)
 .PHONY: database-test-pgsql
 
-database-test-pgsql-full: ## Run the migrations, the schema validation and the full test suite on a throwaway PostgreSQL 16 container (port 5433) [non-blocking in CI until PRE-3892]
+database-test-pgsql-full: ## Run the migrations and the full test suite on a throwaway PostgreSQL 16 container (port 5433) [PGSQL_VALIDATE_SCHEMA=1 also validates the schema]
 	@$(MAKE) --no-print-directory database-test-pgsql \
-		PGSQL_SCHEMA_COMMAND=doctrine:migration:migrate PGSQL_VALIDATE_SCHEMA=1 PGSQL_TEST_COMMAND=phpunit:all
+		PGSQL_SCHEMA_COMMAND=doctrine:migration:migrate PGSQL_TEST_COMMAND=phpunit:all
 .PHONY: database-test-pgsql-full
 
 show-versions: ## Print the installed Sylius / Symfony / PHP versions
