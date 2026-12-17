@@ -5,14 +5,18 @@ declare(strict_types=1);
 namespace PayPlug\SyliusPayPlugPlugin\Controller;
 
 use Doctrine\ORM\EntityManagerInterface;
+use PayPlug\SyliusPayPlugPlugin\Checker\OneyCompleteInfoOwnershipChecker;
+use PayPlug\SyliusPayPlugPlugin\Handler\OneyCompleteInfoEmailHandler;
+use PayPlug\SyliusPayPlugPlugin\Handler\OneyCompleteInfoEmailResult;
 use PayPlug\SyliusPayPlugPlugin\Model\OneyCompleteInfoDTO;
 use PayPlug\SyliusPayPlugPlugin\Validator\OneyInvalidDataRetriever;
-use Sylius\Component\Core\Model\CustomerInterface;
 use Sylius\Component\Core\Model\OrderInterface;
 use Sylius\Component\Order\Context\CartContextInterface;
+use Sylius\Component\Order\Context\CartNotFoundException;
 use Sylius\Component\Resource\Repository\RepositoryInterface;
 use Symfony\Bundle\FrameworkBundle\Controller\AbstractController;
 use Symfony\Component\Form\Extension\Core\Type\SubmitType;
+use Symfony\Component\Form\FormError;
 use Symfony\Component\Form\FormInterface;
 use Symfony\Component\Form\FormTypeInterface;
 use Symfony\Component\HttpFoundation\Request;
@@ -20,6 +24,7 @@ use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\HttpKernel\Attribute\AsController;
 use Symfony\Component\Routing\Attribute\Route;
 use Symfony\Component\Validator\Constraints\NotBlank;
+use Symfony\Contracts\Translation\TranslatorInterface;
 use Webmozart\Assert\Assert;
 
 #[AsController]
@@ -27,8 +32,10 @@ final class CompleteInfoController extends AbstractController
 {
     public function __construct(
         private OneyInvalidDataRetriever $invalidDataRetriever,
-        private RepositoryInterface $customerRepository,
         private RepositoryInterface $orderRepository,
+        private OneyCompleteInfoOwnershipChecker $ownershipChecker,
+        private OneyCompleteInfoEmailHandler $emailHandler,
+        private TranslatorInterface $translator,
     ) {
     }
 
@@ -38,16 +45,13 @@ final class CompleteInfoController extends AbstractController
         CartContextInterface $cartContext,
         EntityManagerInterface $entityManager,
     ): Response {
-        $order = $cartContext->getCart();
-        $tokenValue = $request->get('tokenValue');
-        if ('' !== $tokenValue) {
-            $orderFromToken = $this->orderRepository->findOneBy(['tokenValue' => $request->get('tokenValue')]);
-            if ($orderFromToken instanceof OrderInterface) {
-                $order = $orderFromToken;
-            }
+        $sessionCart = $this->findSessionCart($cartContext);
+        $order = $this->findOrderByToken($request) ?? $sessionCart;
+
+        if (null === $order || !$this->ownershipChecker->isOwner($order, $sessionCart, $this->getUser())) {
+            throw $this->createAccessDeniedException();
         }
 
-        Assert::isInstanceOf($order, OrderInterface::class);
         $data = $this->invalidDataRetriever->getForOrder($order);
         $form = $this->createFormForOrder($order, $data);
 
@@ -55,8 +59,15 @@ final class CompleteInfoController extends AbstractController
         if ($form->isSubmitted() && $form->isValid()) {
             /** @var OneyCompleteInfoDTO $completeInfo */
             $completeInfo = $form->getData();
-            if (\array_key_exists('email', $data)) {
-                $this->handleEmail($order, $completeInfo->email);
+            if (
+                \array_key_exists('email', $data) &&
+                OneyCompleteInfoEmailResult::Taken === $this->emailHandler->handle($order, $completeInfo->email)
+            ) {
+                $form->get('email')->addError(new FormError(
+                    $this->translator->trans('payplug_sylius_payplug_plugin.form.complete_info.email_unavailable'),
+                ));
+
+                return $this->renderPopin($form);
             }
 
             if (\array_key_exists('billing_phone', $data)) {
@@ -73,6 +84,35 @@ final class CompleteInfoController extends AbstractController
             return $this->json([]);
         }
 
+        return $this->renderPopin($form);
+    }
+
+    private function findSessionCart(CartContextInterface $cartContext): ?OrderInterface
+    {
+        try {
+            /** @var OrderInterface $cart */
+            $cart = $cartContext->getCart();
+
+            return $cart;
+        } catch (CartNotFoundException) {
+            return null;
+        }
+    }
+
+    private function findOrderByToken(Request $request): ?OrderInterface
+    {
+        $tokenValue = $request->query->getString('tokenValue');
+        if ('' === $tokenValue) {
+            return null;
+        }
+
+        $order = $this->orderRepository->findOneBy(['tokenValue' => $tokenValue]);
+
+        return $order instanceof OrderInterface ? $order : null;
+    }
+
+    private function renderPopin(FormInterface $form): Response
+    {
         return $this->render('@PayPlugSyliusPayPlugPlugin/form/complete_info_popin.html.twig', [
             'form' => $form,
         ]);
@@ -99,20 +139,5 @@ final class CompleteInfoController extends AbstractController
         $formBuilder->add('submit', SubmitType::class);
 
         return $formBuilder->getForm();
-    }
-
-    private function handleEmail(OrderInterface $order, string $email): void
-    {
-        /** @var CustomerInterface|null $customer */
-        $customer = $this->customerRepository->findOneBy(['email' => $email]);
-
-        if ($customer instanceof CustomerInterface) {
-            $order->setCustomer($customer);
-
-            return;
-        }
-
-        Assert::notNull($order->getCustomer());
-        $order->getCustomer()->setEmail($email);
     }
 }

@@ -264,6 +264,48 @@ What to do on upgrade:
 - If your own code calls this route, do the same, with a token issued by the
   `payplug_integrated_payment_csrf_token(order)` Twig function for the shopper's session.
 
+# Oney missing-information popin: customer of the order (PRE-3977)
+
+The Oney missing-information popin (route `payplug_sylius_oney_complete_info`) now checks the
+customer attached to the order before it reads or writes anything. Its route name, path, methods
+and form fields are unchanged.
+
+What changes at runtime:
+
+1. **The popin only answers for the visitor's own order**: the order of a customer with an account
+   belongs to that customer once logged in, the order of a guest customer belongs to the visitor
+   whose session cart it is. Any other request, `GET` or `POST`, is refused and nothing is written:
+   a logged-in visitor gets an HTTP 403 (the popin's own script then shows a short error message),
+   an anonymous visitor is redirected to the login page. The `tokenValue` query string parameter
+   still selects the order, a `tokenValue` in the request body is ignored, and a value that is not
+   a string gets an HTTP 400.
+2. **An email already used by another customer is refused** when that customer has an account, or
+   when the customer of the order has an account: the popin answers HTTP 422 with an error on the
+   email field, and nothing is written, including the phone number of the same submission. An
+   email used by a guest customer, entered for the order of a guest customer, still attaches the
+   order to that guest customer.
+3. **Emails are matched without regard to case or surrounding spaces**, on the customer's canonical
+   email, as Sylius does at the address step.
+4. **A customer with an account who changes their email in the popin logs in with the new email
+   from then on.** Sylius copies the customer email into the shop user name on save. The email
+   verification state is not reset and no email is sent.
+
+Nothing to do unless a project overrides `CompleteInfoController` or
+`templates/shop/select_payment/_oney.html.twig`, calls the route from its own code, or ships its own
+translations: the caller must own the order and handle a 422 answer (the popin's own script shows
+the returned form, and a short message for any other failure), an overridden `_oney.html.twig` must
+pass `errorMessage: 'sylius.ui.unexpected_error_occurred'|trans` to the `oney-payment` Stimulus
+controller (otherwise that message is empty), and the new message
+`payplug_sylius_payplug_plugin.form.complete_info.email_unavailable` (`messages` domain) must be
+translated in any locale the plugin does not ship (en, fr, it).
+
+For anyone extending the plugin:
+
+| Added / changed | Notes |
+| --- | --- |
+| `Controller\CompleteInfoController::__construct()` | now `(OneyInvalidDataRetriever, RepositoryInterface $orderRepository, OneyCompleteInfoOwnershipChecker, OneyCompleteInfoEmailHandler, TranslatorInterface)`; `$customerRepository` is dropped (container-built) |
+| `Checker\OneyCompleteInfoOwnershipChecker`, `Handler\OneyCompleteInfoEmailHandler`, `Handler\OneyCompleteInfoEmailResult` | new services and enum used by the controller |
+
 # Upgrading from 1.0.0
 
 1. Skip the faulty migration

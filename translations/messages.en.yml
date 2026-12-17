@@ -192,6 +192,7 @@ payplug_sylius_payplug_plugin:
             phone: |
                 Please enter your cell phone number:
             submit: Confirm and continue
+            email_unavailable: This email address cannot be used here. Please use another address.
         base_currency_not_euro: |
             Channel #channel_code#: #payment_method# is only available on channels with EURO as a currency
         gateway_channel_conflict: >-
