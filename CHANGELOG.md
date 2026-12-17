@@ -53,6 +53,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The Integrated Payment library URL is configurable through `PAYPLUG_INTEGRATED_PAYMENT_SDK_URL`
   (defaults to the production library), and its secured frames domain through
   `PAYPLUG_INTEGRATED_PAYMENT_DOMAIN` (unset by default: the library uses production)
+- **Headless**: the Oney installment plan (`oney_payment_choice`) and the saved card
+  (`payplug_card_choice`, the id of a card of the customer) are read from the `payload` of the Shop
+  API payment request, checked against a strict contract per payment method; the checkout session
+  is only read when the request has one (Twig checkout). The front return URLs below are part of
+  that contract for every PayPlug payment method
 - **Front return URLs**: a payment request created through the Shop API may carry `return_url` and
   `cancel_url` in its payload, accepted only if they match the URLs allowed for the order's channel
   (`pay_plug_sylius_pay_plug.headless.allowed_return_urls`); after paying or cancelling, the shopper
@@ -128,6 +133,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   included) and must not contain control characters, and a submission that fails these checks sends
   the shopper back to the payment step with an error message (a 400 for a non-HTML request) before the
   Hosted Fields details are stored or the checkout is completed
+- An invalid payment request payload is refused instead of being ignored, and nothing is sent to
+  PayPlug: an unknown key, a value of the wrong type or too long, an Oney installment plan not offered
+  by the Oney fees of the payment method (`fees_for`), an Oney payment without installment plan and
+  without checkout session, or a saved card that is unknown, belongs to another customer or payment
+  method, or is chosen without a logged-in customer. The Shop API answers 422 with `violations`
+  carrying stable `payload.*` codes; a payment request handled later (messenger worker) fails with
+  `error` and `violations` in its response data, and on the Twig checkout the shopper gets the
+  generic payment error message
+- A saved card is only charged for its own customer, with the payment method it was saved under and
+  while one-click is enabled on it, on the Twig checkout too. There, a card of another customer or
+  payment method fails the payment request, and the Integrated Payment initialisation answers 422
+  with its `payload.*` code in `error`, after which the Integrated Payment form stops its loader
+  instead of waiting forever
 
 ### Removed
 - Drop Payum support
@@ -180,6 +198,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The PayPlug migrations run on PostgreSQL: they stopped at the first one, so no PayPlug table was
   created. On MySQL and MariaDB they create the same tables as before, and an already migrated
   database has no new migration to run
+- Headless (Shop API): an Oney payment is created with the installment plan the shopper chose
+  instead of `oney_x3_with_fees`, and a saved card chosen in the payload is charged
+  (`payment_method` set to the card, `initiator` `PAYER`) instead of sending the shopper to the
+  PayPlug page to enter a card again; a payment request handled without a session no longer reads
+  the checkout session
 - Apple Pay no longer writes the Apple payment token, the order token, the PayPlug payment or the
   shopper's details to the logs, only order and payment identifiers; a failed Apple Pay session now
   logs its cause
@@ -214,6 +237,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 | `HostedFieldsCaptureData::$last4`, `$expirationMonth`, `$expirationYear`, `$countryCode` | `$card->last4`, `$card->expirationMonth`, `$card->expirationYear`, `$card->countryCode` |
 | `PostPaymentSelectEventSubscriber::__construct()` | now also takes a `LoggerInterface` (container-built) |
 | Translation keys `ui.hosted_fields.network_selection.label` / `ui.hosted_fields.network_selection.tooltip` | none, the label is the SDK's own, localised through the `locale` option |
+| `PayPlugPaymentDataCreator::__construct()` — `$payplugCardRepository` and `$requestStack` replaced | `SavedCardAccessChecker`, `CheckoutSessionReader` (container-built) |
+| `PayPlugPaymentDataCreator::create()` | new optional `?PaymentRequestPayload $payload` argument; throws `InvalidPaymentRequestPayloadException` for a choice that is missing or cannot be used |
+| `SelectedCardResolver::__construct()`, `resolve()` | now takes `CheckoutSessionReader`, `PaymentRequestPayloadReader`, `SavedCardAccessChecker`; `resolve(?PaymentRequestInterface $paymentRequest = null)` |
+| `CapturePaymentRequestHandler`, `CaptureAliasPaymentRequestHandler` constructors | now also take `PaymentRequestPayloadReader` / `SavedCardAccessChecker`, and `CapturePaymentRequestHandler` also `CheckoutSessionReader` (container-built) |
+| `PaymentCaptureOutcomeApplier::__construct()` — `$requestStack` replaced | `CheckoutSessionReader` (container-built) |
 | `CapturePaymentRequestHandler::__construct()` and `PaymentCaptureContextBuilder::__construct()` — the Shop after-pay and final URL providers dropped | `Url\ReturnUrlProviderInterface` and `Url\FrontUrlResolver`, see [UPGRADE.md](UPGRADE.md) |
 | `Provider\PaymentTokenProvider` | none, it was not used |
 

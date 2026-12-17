@@ -11,6 +11,7 @@ use PayPlug\SyliusPayPlugPlugin\ApiClient\PayPlugApiClientFactoryInterface;
 use PayPlug\SyliusPayPlugPlugin\ApiClient\PayPlugApiClientInterface;
 use PayPlug\SyliusPayPlugPlugin\Controller\IntegratedPaymentController;
 use PayPlug\SyliusPayPlugPlugin\Creator\PayPlugPaymentDataCreator;
+use PayPlug\SyliusPayPlugPlugin\Exception\InvalidPaymentRequestPayloadException;
 use PayPlug\SyliusPayPlugPlugin\Gateway\PayPlugGatewayFactory;
 use Payum\Core\Bridge\Spl\ArrayObject;
 use PHPUnit\Framework\MockObject\MockObject;
@@ -24,6 +25,7 @@ use Sylius\Component\Core\Repository\OrderRepositoryInterface;
 use Sylius\Component\Order\Context\CartContextInterface;
 use Sylius\Component\Payment\Model\GatewayConfigInterface;
 use Sylius\Component\Resource\Repository\RepositoryInterface;
+use Symfony\Component\HttpFoundation\JsonResponse;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpKernel\Exception\BadRequestHttpException;
 
@@ -142,6 +144,25 @@ final class IntegratedPaymentControllerTest extends TestCase
         $this->expectExceptionMessage('Unsupported payment method of Integrated Payment');
 
         $this->controller->initPaymentAction(Request::create('/payplug/integrated-payment/init/42'), 42);
+    }
+
+    public function testInitPayment_refusesASavedCardTheOrderCannotUseWithA422AndCreatesNoPayment(): void
+    {
+        $paymentMethod = $this->payPlugPaymentMethod(channelCode: 'WEB_FR');
+        $this->paymentMethodRepository->method('find')->with(42)->willReturn($paymentMethod);
+
+        $this->givenCartOnChannel('WEB_FR');
+
+        $this->paymentDataCreator->method('create')->willThrowException(
+            InvalidPaymentRequestPayloadException::single(InvalidPaymentRequestPayloadException::CARD_NOT_AVAILABLE, 'payload.payplug_card_choice'),
+        );
+        $this->apiClientFactory->expects(self::never())->method('createForPaymentMethod');
+
+        $response = $this->controller->initPaymentAction(Request::create('/payplug/integrated-payment/init/42'), 42);
+
+        self::assertInstanceOf(JsonResponse::class, $response);
+        self::assertSame(422, $response->getStatusCode());
+        self::assertSame(['error' => 'payload.card_not_available'], json_decode((string) $response->getContent(), true));
     }
 
     private function givenCartOnChannel(string $channelCode): void

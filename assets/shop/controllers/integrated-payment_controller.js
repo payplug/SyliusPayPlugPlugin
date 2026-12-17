@@ -213,6 +213,11 @@ export default class extends Controller {
           return;
         }
         const response = await fetch(payplug_integrated_payment_params.routes.init_payment, {method: 'POST'});
+        if (!response.ok) {
+          this.toggleLoader();
+          console.error(`Payment initialisation failed with HTTP status ${response.status}`);
+          return;
+        }
         const data = await response.json();
         this.options.api.pay(data.payment_id, this.options.scheme, {save_card: this.options.save_card});
       }
