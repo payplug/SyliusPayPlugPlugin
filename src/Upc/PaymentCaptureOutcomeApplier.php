@@ -5,9 +5,11 @@ declare(strict_types=1);
 namespace PayPlug\SyliusPayPlugPlugin\Upc;
 
 use PayPlug\SyliusPayPlugPlugin\Command\PaymentCaptureFlow;
+use PayPlug\SyliusPayPlugPlugin\Exception\InvalidFrontUrlException;
 use PayPlug\SyliusPayPlugPlugin\Exception\InvalidPaymentRequestPayloadException;
 use PayPlug\SyliusPayPlugPlugin\PaymentRequest\CheckoutSessionReader;
 use PayplugUnifiedCore\Contracts\IOrderStateMutator;
+use PayplugUnifiedCore\DataValues\PaymentOutcome;
 use PayplugUnifiedCore\Output\PaymentOutput;
 use PayplugUnifiedCore\Utilities\Helpers\ExecCodeMapper;
 use Psr\Log\LoggerInterface;
@@ -62,6 +64,16 @@ final class PaymentCaptureOutcomeApplier
             $paymentRequest->setResponseData(['error' => $e->getMessage()]);
         }
         $this->notifyShopper();
+        $this->stateMachine->apply($paymentRequest, PaymentRequestTransitions::GRAPH, PaymentRequestTransitions::TRANSITION_FAIL);
+    }
+
+    public function rejectFrontUrl(
+        PaymentRequestInterface $paymentRequest,
+        InvalidFrontUrlException $exception,
+        PaymentCaptureFlow $flow,
+    ): void {
+        $this->logger->warning(\sprintf('[PayPlug][UPC] %s payment not created: front return URL rejected.', $flow->value), $exception->toLogContext());
+        $paymentRequest->setResponseData($exception->toResponseData());
         $this->stateMachine->apply($paymentRequest, PaymentRequestTransitions::GRAPH, PaymentRequestTransitions::TRANSITION_FAIL);
     }
 
@@ -130,8 +142,6 @@ final class PaymentCaptureOutcomeApplier
             return;
         }
 
-        $paymentRequest->setResponseData(['status' => $output->status]);
-
         // No 3DS redirect means the outcome is already known synchronously — apply it to the
         // actual Sylius Payment right away instead of waiting on the async webhook, which may
         // be delayed or, in this test environment, never arrive at all. SyliusOrderStateMutator
@@ -139,11 +149,49 @@ final class PaymentCaptureOutcomeApplier
         // run again if/when the webhook (e.g. NotifyHostedPaymentRequestHandler) eventually shows up.
         $responseBody = \json_decode($output->body, true);
         $execCode = \is_array($responseBody) ? ($responseBody['execCode'] ?? null) : null;
-        if (\is_string($execCode)) {
-            // An authorization-only payment's success is "authorized", not "paid" — see
-            // AuthorizationDetails::resolveCreationOutcome().
-            $outcome = AuthorizationDetails::fromDetails($payment->getDetails())->resolveCreationOutcome(ExecCodeMapper::toPaymentOutcome($execCode));
-            $this->orderStateMutator->apply(ResourceIdentifier::toString($payment->getId()), $outcome);
+        if (!\is_array($responseBody) || !\is_string($execCode)) {
+            $paymentRequest->setResponseData(['status' => $output->status]);
+
+            return;
         }
+
+        // An authorization-only payment's success is "authorized", not "paid" — see
+        // AuthorizationDetails::resolveCreationOutcome().
+        $outcome = AuthorizationDetails::fromDetails($payment->getDetails())->resolveCreationOutcome(ExecCodeMapper::toPaymentOutcome($execCode));
+
+        $responseData = ['status' => $output->status, 'outcome' => $outcome, 'exec_code' => $execCode];
+        if (PaymentOutcome::FAILED === $outcome) {
+            $responseData['decline'] = PaymentDeclineDetails::fromResponse($execCode, $responseBody)->toArray();
+            $this->logFailureOtherThanIssuerRefusal($payment, $execCode, $responseBody);
+        }
+        $paymentRequest->setResponseData($responseData);
+
+        $this->orderStateMutator->apply(ResourceIdentifier::toString($payment->getId()), $outcome);
+    }
+
+    /**
+     * Ids, exec code and message only: the response body carries customer data.
+     *
+     * @param array<mixed> $responseBody
+     */
+    private function logFailureOtherThanIssuerRefusal(
+        PaymentInterface $payment,
+        string $execCode,
+        array $responseBody,
+    ): void {
+        if (PaymentDeclineDetails::isIssuerRefusal($execCode)) {
+            return;
+        }
+
+        $details = $payment->getDetails();
+        $message = $responseBody['message'] ?? null;
+
+        $this->logger->warning('[PayPlug][UPC] Payment not accepted for a reason other than a card issuer refusal.', [
+            'sylius_payment_id' => $payment->getId(),
+            'hosted_fields_payment_id' => $details['hosted_fields_payment_id'] ?? null,
+            'hosted_fields_operation_id' => $details['hosted_fields_operation_id'] ?? null,
+            'exec_code' => $execCode,
+            'message' => \is_string($message) ? $message : null,
+        ]);
     }
 }

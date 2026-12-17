@@ -16,6 +16,9 @@ use PayPlug\SyliusPayPlugPlugin\Upc\OrderAddressDtoCreator;
 use PayPlug\SyliusPayPlugPlugin\Upc\PaymentCaptureContextBuilder;
 use PayPlug\SyliusPayPlugPlugin\Upc\PaymentCaptureOutcomeApplier;
 use PayPlug\SyliusPayPlugPlugin\Upc\UnifiedApiPaymentCreatorInterface;
+use PayPlug\SyliusPayPlugPlugin\Url\FrontUrlResolver;
+use PayPlug\SyliusPayPlugPlugin\Url\FrontUrlValidator;
+use PayPlug\SyliusPayPlugPlugin\Url\ReturnUrlProvider;
 use PayplugUnifiedCore\Contracts\IOrderStateMutator;
 use PayplugUnifiedCore\DataValues\PaymentOutcome;
 use PayplugUnifiedCore\Dto\PaymentDto;
@@ -29,6 +32,7 @@ use Sylius\Bundle\CoreBundle\OrderPay\Provider\UrlProviderInterface;
 use Sylius\Bundle\PaymentBundle\Provider\PaymentRequestProviderInterface;
 use Sylius\Bundle\PayumBundle\Model\GatewayConfigInterface;
 use Sylius\Component\Core\Model\AddressInterface;
+use Sylius\Component\Core\Model\ChannelInterface;
 use Sylius\Component\Core\Model\CustomerInterface;
 use Sylius\Component\Core\Model\OrderInterface;
 use Sylius\Component\Core\Model\PaymentInterface;
@@ -100,7 +104,13 @@ final class CaptureAliasPaymentRequestHandlerTest extends TestCase
             $this->unifiedApiPaymentCreator,
             new SelectedCardResolver(new CheckoutSessionReader($this->requestStack), new PaymentRequestPayloadReader(), $savedCardAccessChecker),
             $savedCardAccessChecker,
-            new PaymentCaptureContextBuilder($this->urlGenerator, $this->afterPayUrlProvider, new OrderAddressDtoCreator(), $this->requestStack),
+            new PaymentCaptureContextBuilder(
+                $this->urlGenerator,
+                new ReturnUrlProvider($this->urlGenerator, $this->afterPayUrlProvider),
+                new FrontUrlResolver(new FrontUrlValidator(['WEB_FR' => ['https://front.test/']])),
+                new OrderAddressDtoCreator(),
+                $this->requestStack,
+            ),
             new PaymentCaptureOutcomeApplier($this->logger, $this->stateMachine, $this->orderStateMutator, new CheckoutSessionReader($this->requestStack)),
         );
     }
@@ -145,8 +155,11 @@ final class CaptureAliasPaymentRequestHandlerTest extends TestCase
         $card?->setPaymentMethod($cardPaymentMethod ?? $method);
         $this->payplugCardRepository->method('find')->with(self::SELECTED_CARD_ID)->willReturn($card);
 
+        $channel = $this->createMock(ChannelInterface::class);
+        $channel->method('getCode')->willReturn('WEB_FR');
         $order = $this->createMock(OrderInterface::class);
         $order->method('getCustomer')->willReturn($customer);
+        $order->method('getChannel')->willReturn($channel);
         $order->method('getNumber')->willReturn('00000042');
         $order->method('getBillingAddress')->willReturn($billingAddress);
 
@@ -160,6 +173,7 @@ final class CaptureAliasPaymentRequestHandlerTest extends TestCase
 
         $paymentRequest = $this->createMock(PaymentRequestInterface::class);
         $paymentRequest->method('getPayment')->willReturn($payment);
+        $paymentRequest->method('getPayload')->willReturn($payload);
         $paymentRequest->method('getHash')->willReturn(Uuid::v4());
         $paymentRequest->method('getPayload')->willReturn($payload);
 
@@ -313,6 +327,44 @@ final class CaptureAliasPaymentRequestHandlerTest extends TestCase
             ->willReturn(new PaymentOutput(201, '{"id":"pay_1","execCode":"0000"}', null, null, 'alias_existing_1'));
 
         $this->orderStateMutator->expects(self::once())->method('apply')->with('42', PaymentOutcome::PAID);
+
+        $this->handler->__invoke(new CaptureAliasPaymentRequest(null));
+    }
+
+    public function testInvoke_onBankDecline_reportsTheDeclineAndStillCompletesThePaymentRequest(): void
+    {
+        $paymentRequest = $this->paymentRequestWithSelectedCard($this->savedCard());
+
+        $this->unifiedApiPaymentCreator->method('createPayment')->willReturn(new PaymentOutput(
+            200,
+            '{"id":"pay_1","execCode":"4001","message":"Transaction refused.","advice":{"action":"DO_NOT_RETRY"},"operationIds":["op_1"]}',
+            null,
+            null,
+            null,
+        ));
+
+        $paymentRequest->expects(self::once())->method('setResponseData')->with([
+            'status' => 200,
+            'outcome' => 'failed',
+            'exec_code' => '4001',
+            'decline' => ['reason' => 'Transaction refused.', 'retry_advice' => 'DO_NOT_RETRY'],
+        ]);
+        $this->orderStateMutator->expects(self::once())->method('apply')->with('42', PaymentOutcome::FAILED);
+        $this->stateMachine->expects(self::once())->method('apply')
+            ->with($paymentRequest, PaymentRequestTransitions::GRAPH, PaymentRequestTransitions::TRANSITION_COMPLETE);
+
+        $this->handler->__invoke(new CaptureAliasPaymentRequest(null));
+    }
+
+    public function testInvoke_onDirectSuccessWithSuccessExecCode_reportsThePaidOutcomeAlongsideTheStatus(): void
+    {
+        $paymentRequest = $this->paymentRequestWithSelectedCard($this->savedCard());
+
+        $this->unifiedApiPaymentCreator->method('createPayment')
+            ->willReturn(new PaymentOutput(201, '{"id":"pay_1","execCode":"0000"}', null, null, 'alias_existing_1'));
+
+        $paymentRequest->expects(self::once())->method('setResponseData')
+            ->with(['status' => 201, 'outcome' => 'paid', 'exec_code' => '0000']);
 
         $this->handler->__invoke(new CaptureAliasPaymentRequest(null));
     }
@@ -479,6 +531,60 @@ final class CaptureAliasPaymentRequestHandlerTest extends TestCase
         $payment->expects(self::once())->method('setDetails')
             ->with(self::callback(static fn (array $details): bool => 'pay_1' === ($details['hosted_fields_payment_id'] ?? null) &&
                 'op_1' === ($details['hosted_fields_operation_id'] ?? null)));
+
+        $this->handler->__invoke(new CaptureAliasPaymentRequest(null));
+    }
+
+    /**
+     * @dataProvider rejectedFrontUrlPayloads
+     *
+     * @param array<string, mixed> $payload
+     */
+    public function testInvoke_withARejectedFrontUrl_failsWithTheFieldBeforeAnyUnifiedApiCall(
+        array $payload,
+        string $field,
+    ): void
+    {
+        $paymentRequest = $this->paymentRequestWithSelectedCard($this->savedCard(), payload: $payload);
+
+        $this->unifiedApiPaymentCreator->expects(self::never())->method('createPayment');
+        $paymentRequest->expects(self::once())->method('setResponseData')
+            ->with(['error' => 'payplug_sylius_payplug_plugin.error.invalid_return_url', 'field' => $field]);
+        $this->stateMachine->expects(self::once())->method('apply')
+            ->with($paymentRequest, PaymentRequestTransitions::GRAPH, PaymentRequestTransitions::TRANSITION_FAIL);
+        $this->logger->expects(self::once())->method('warning');
+        $this->logger->expects(self::never())->method('error');
+
+        $this->handler->__invoke(new CaptureAliasPaymentRequest(null));
+    }
+
+    /**
+     * @return iterable<string, array{0: array<string, mixed>, 1: string}>
+     */
+    public static function rejectedFrontUrlPayloads(): iterable
+    {
+        yield 'off-allowlist return URL' => [['return_url' => 'https://example.org/'], 'return_url'];
+        yield 'near subdomain' => [['return_url' => 'https://front.test.evil.com/'], 'return_url'];
+        yield 'javascript scheme' => [['return_url' => 'javascript:alert(1)'], 'return_url'];
+        yield 'relative URL' => [['return_url' => '/retour.html'], 'return_url'];
+        yield 'off-allowlist cancel URL' => [['return_url' => 'https://front.test/return', 'cancel_url' => 'https://example.org/'], 'cancel_url'];
+    }
+
+    public function testInvoke_withAFrontUrl_returnsThroughThePluginRoute(): void
+    {
+        $this->paymentRequestWithSelectedCard($this->savedCard(), payload: ['return_url' => 'https://front.test/return']);
+        $this->urlGenerator->method('generate')->willReturnCallback(
+            static fn (string $route): string => 'payplug_payment_request_return' === $route ? 'https://shop.test/payplug/payment-requests/h/return' : 'https://shop.test/notify',
+        );
+
+        $this->unifiedApiPaymentCreator->expects(self::once())->method('createPayment')
+            ->with(self::callback(function (object $dto): bool {
+                self::assertSame('https://shop.test/payplug/payment-requests/h/return', $dto->common->successUrl);
+                self::assertSame('https://shop.test/payplug/payment-requests/h/return?status=canceled', $dto->common->cancelUrl);
+
+                return true;
+            }))
+            ->willReturn(new PaymentOutput(201, '{"id":"pay_1"}', null, '<form>3ds</form>', null));
 
         $this->handler->__invoke(new CaptureAliasPaymentRequest(null));
     }

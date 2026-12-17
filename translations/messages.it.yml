@@ -203,3 +203,4 @@ payplug_sylius_payplug_plugin:
             Assicurarsi che nel codice sorgente del progetto sia stato aggiunto un trigger di acquisizione ritardata
     error:
         ppro_not_available: "Questo metodo di pagamento non è disponibile per il tuo paese di fatturazione o per questo importo. Scegli un altro metodo di pagamento."
+        invalid_return_url: "Questo URL di ritorno non è consentito per questo canale."

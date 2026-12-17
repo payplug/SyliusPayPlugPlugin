@@ -270,6 +270,288 @@ final class PaymentCaptureOutcomeApplierTest extends TestCase
         $this->applier->applyOutcome($paymentRequest, $payment, $output);
     }
 
+    public function testApplyOutcome_onAcceptedPayment_reportsPaidOutcomeAndExecCode(): void
+    {
+        $output = new PaymentOutput(201, '{"id":"pay_1","execCode":"0000","message":"Operation succeeded.","advice":{"action":"NONE"}}', null, null, null);
+
+        self::assertSame(
+            ['status' => 201, 'outcome' => 'paid', 'exec_code' => '0000'],
+            $this->responseDataOf($this->payment(), $output),
+        );
+    }
+
+    public function testApplyOutcome_onAuthorizationOnly_reportsAuthorizedOutcome(): void
+    {
+        $output = new PaymentOutput(201, '{"id":"pay_1","execCode":"0000"}', null, null, null);
+
+        self::assertSame(
+            ['status' => 201, 'outcome' => 'authorized', 'exec_code' => '0000'],
+            $this->responseDataOf($this->payment([AuthorizationDetails::DEFERRED => true]), $output),
+        );
+    }
+
+    /**
+     * @dataProvider outcomeBodyProvider
+     *
+     * @param mixed[] $details
+     */
+    public function testApplyOutcome_responseOutcomeEqualsOutcomeGivenToOrderStateMutator(
+        string $body,
+        array $details,
+    ): void
+    {
+        $appliedOutcome = null;
+        $this->orderStateMutator->expects(self::once())->method('apply')
+            ->willReturnCallback(static function (string $orderId, string $outcome) use (&$appliedOutcome): void {
+                $appliedOutcome = $outcome;
+            });
+
+        $responseData = $this->responseDataOf($this->payment($details), new PaymentOutput(201, $body, null, null, null));
+
+        self::assertSame($appliedOutcome, $responseData['outcome']);
+    }
+
+    /**
+     * @return iterable<string, array{string, mixed[]}>
+     */
+    public static function outcomeBodyProvider(): iterable
+    {
+        yield 'paid' => ['{"execCode":"0000"}', []];
+        yield 'authorized' => ['{"execCode":"0000"}', [AuthorizationDetails::DEFERRED => true]];
+        yield 'bank decline' => ['{"execCode":"4001"}', []];
+        yield 'bank decline on a deferred capture payment' => ['{"execCode":"4001"}', [AuthorizationDetails::DEFERRED => true]];
+        yield '3DS pending without redirect' => ['{"execCode":"0001"}', []];
+    }
+
+    public function testApplyOutcome_withoutExecCode_keepsLegacyStatusOnlyResponse(): void
+    {
+        $this->orderStateMutator->expects(self::never())->method('apply');
+
+        self::assertSame(
+            ['status' => 200],
+            $this->responseDataOf($this->payment(), new PaymentOutput(200, '{"id":"pay_1"}', null, null, null)),
+        );
+    }
+
+    /**
+     * @dataProvider unreadableExecCodeBodyProvider
+     */
+    public function testApplyOutcome_withAnUnreadableExecCode_keepsLegacyStatusOnlyResponse(string $body): void
+    {
+        $this->orderStateMutator->expects(self::never())->method('apply');
+
+        self::assertSame(
+            ['status' => 201],
+            $this->responseDataOf($this->payment(), new PaymentOutput(201, $body, null, null, null)),
+        );
+    }
+
+    /**
+     * @return iterable<string, array{string}>
+     */
+    public static function unreadableExecCodeBodyProvider(): iterable
+    {
+        yield 'malformed json' => ['{"execCode":"0000"'];
+        yield 'not json' => ['<html>Bad Gateway</html>'];
+        yield 'integer execCode' => ['{"execCode":0}'];
+        yield 'null execCode' => ['{"execCode":null}'];
+    }
+
+    public function testApplyOutcome_onBankDecline_reportsFailedOutcomeAndDeclineDetails(): void
+    {
+        $output = new PaymentOutput(
+            200,
+            '{"id":"pay_1","execCode":"4001","message":"Transaction refused.","advice":{"action":"DO_NOT_RETRY"},"customer":{"email":"shopper@example.com"}}',
+            null,
+            null,
+            null,
+        );
+
+        $this->orderStateMutator->expects(self::once())->method('apply')->with('42', PaymentOutcome::FAILED);
+
+        self::assertSame(
+            [
+                'status' => 200,
+                'outcome' => 'failed',
+                'exec_code' => '4001',
+                'decline' => ['reason' => 'Transaction refused.', 'retry_advice' => 'DO_NOT_RETRY'],
+            ],
+            $this->responseDataOf($this->payment(), $output),
+        );
+    }
+
+    public function testApplyOutcome_onIssuerRefusal_logsNothing(): void
+    {
+        $output = new PaymentOutput(200, '{"id":"pay_1","execCode":"4001","message":"Transaction refused."}', null, null, null);
+
+        $this->logger->expects(self::never())->method(self::anything());
+
+        $this->responseDataOf($this->payment(), $output);
+    }
+
+    /**
+     * @dataProvider otherThanIssuerRefusalBodyProvider
+     */
+    public function testApplyOutcome_onAFailureOtherThanAnIssuerRefusal_keepsTheMessageOutOfTheResponse(
+        string $body,
+        string $execCode,
+    ): void {
+        $this->orderStateMutator->expects(self::once())->method('apply')->with('42', PaymentOutcome::FAILED);
+
+        self::assertSame(
+            [
+                'status' => 200,
+                'outcome' => 'failed',
+                'exec_code' => $execCode,
+                'decline' => ['reason' => null, 'retry_advice' => 'DO_NOT_RETRY'],
+            ],
+            $this->responseDataOf($this->payment(), new PaymentOutput(200, $body, null, null, null)),
+        );
+    }
+
+    /**
+     * @dataProvider otherThanIssuerRefusalBodyProvider
+     */
+    public function testApplyOutcome_onAFailureOtherThanAnIssuerRefusal_logsIdsExecCodeAndMessageOnly(
+        string $body,
+        string $execCode,
+        string $message,
+    ): void {
+        $this->logger->expects(self::once())->method('warning')->with(
+            '[PayPlug][UPC] Payment not accepted for a reason other than a card issuer refusal.',
+            [
+                'sylius_payment_id' => 42,
+                'hosted_fields_payment_id' => 'pay_1',
+                'hosted_fields_operation_id' => 'op_1',
+                'exec_code' => $execCode,
+                'message' => $message,
+            ],
+        );
+
+        $this->responseDataOf(
+            $this->payment(['hosted_fields_payment_id' => 'pay_1', 'hosted_fields_operation_id' => 'op_1']),
+            new PaymentOutput(200, $body, null, null, null),
+        );
+    }
+
+    /**
+     * @return iterable<string, array{string, string, string}>
+     */
+    public static function otherThanIssuerRefusalBodyProvider(): iterable
+    {
+        $body = static fn (string $execCode, string $message): string => \sprintf(
+            '{"id":"pay_1","execCode":"%s","message":"%s","advice":{"action":"DO_NOT_RETRY"},"customer":{"email":"shopper@example.com"}}',
+            $execCode,
+            $message,
+        );
+
+        yield 'technical 5xxx' => [$body('5001', 'Acquirer unreachable.'), '5001', 'Acquirer unreachable.'];
+        yield 'functional 2xxx' => [$body('2008', 'Invalid parameter.'), '2008', 'Invalid parameter.'];
+        yield 'fraud' => [$body('6001', 'Fraud suspected by the risk engine.'), '6001', 'Fraud suspected by the risk engine.'];
+        yield 'five digits starting with 4' => [$body('40011', 'Unknown.'), '40011', 'Unknown.'];
+    }
+
+    public function testApplyOutcome_onAFailureOtherThanAnIssuerRefusalWithoutMessage_logsANullMessage(): void
+    {
+        $this->logger->expects(self::once())->method('warning')->with(
+            self::anything(),
+            self::callback(static fn (array $context): bool => '5001' === $context['exec_code'] && null === $context['message']),
+        );
+
+        $responseData = $this->responseDataOf($this->payment(), new PaymentOutput(200, '{"execCode":"5001"}', null, null, null));
+
+        self::assertSame(['reason' => null, 'retry_advice' => null], $responseData['decline']);
+    }
+
+    /**
+     * @dataProvider notFailedBodyProvider
+     */
+    public function testApplyOutcome_whenThePaymentIsNotFailed_logsNothing(string $body): void
+    {
+        $this->logger->expects(self::never())->method(self::anything());
+
+        $this->responseDataOf($this->payment(), new PaymentOutput(201, $body, null, null, null));
+    }
+
+    /**
+     * @return iterable<string, array{string}>
+     */
+    public static function notFailedBodyProvider(): iterable
+    {
+        yield 'paid' => ['{"execCode":"0000","message":"Operation succeeded."}'];
+        yield '3DS pending without redirect' => ['{"execCode":"0001","message":"3DS required."}'];
+    }
+
+    public function testApplyOutcome_onBankDeclineOfADeferredCapturePayment_reportsTheDecline(): void
+    {
+        $output = new PaymentOutput(200, '{"execCode":"4001","advice":{"action":"RETRY"}}', null, null, null);
+
+        $responseData = $this->responseDataOf($this->payment([AuthorizationDetails::DEFERRED => true]), $output);
+
+        self::assertSame('failed', $responseData['outcome']);
+        self::assertSame('RETRY', $responseData['decline']['retry_advice']);
+    }
+
+    public function testApplyOutcome_onDeclineWithoutDetails_reportsDeclineWithNullMembers(): void
+    {
+        $output = new PaymentOutput(200, '{"id":"pay_1","execCode":"4001"}', null, null, null);
+
+        self::assertSame(
+            ['reason' => null, 'retry_advice' => null],
+            $this->responseDataOf($this->payment(), $output)['decline'],
+        );
+    }
+
+    public function testApplyOutcome_onThreeDsPendingWithoutRedirect_hasNoDeclineBlock(): void
+    {
+        $output = new PaymentOutput(201, '{"id":"pay_1","execCode":"0001"}', null, null, null);
+
+        self::assertSame(
+            ['status' => 201, 'outcome' => 'three_ds_pending', 'exec_code' => '0001'],
+            $this->responseDataOf($this->payment(), $output),
+        );
+    }
+
+    public function testApplyOutcome_onBankDecline_addsNoFlashMessage(): void
+    {
+        $output = new PaymentOutput(200, '{"execCode":"4001","message":"Transaction refused."}', null, null, null);
+
+        $this->responseDataOf($this->payment(), $output);
+
+        self::assertSame([], $this->session->getFlashBag()->all());
+    }
+
+    /**
+     * @param mixed[] $details
+     */
+    private function payment(array $details = []): PaymentInterface&MockObject
+    {
+        $payment = $this->createMock(PaymentInterface::class);
+        $payment->method('getId')->willReturn(42);
+        $payment->method('getDetails')->willReturn($details);
+
+        return $payment;
+    }
+
+    /**
+     * @return mixed[]
+     */
+    private function responseDataOf(PaymentInterface $payment, PaymentOutput $output): array
+    {
+        $responseData = null;
+        $paymentRequest = $this->createMock(PaymentRequestInterface::class);
+        $paymentRequest->expects(self::once())->method('setResponseData')
+            ->willReturnCallback(static function (array $data) use (&$responseData): void {
+                $responseData = $data;
+            });
+
+        $this->applier->applyOutcome($paymentRequest, $payment, $output);
+
+        self::assertIsArray($responseData);
+
+        return $responseData;
+    }
+
     public function testWarnWhenPaymentIdMissing_withNoPaymentId_logsAWarningWithIdsOnly(): void
     {
         $payment = $this->createMock(PaymentInterface::class);

@@ -19,7 +19,7 @@ use Sylius\Component\Payment\Model\GatewayConfigInterface;
  * accepts its own keys and nothing else: an unknown key, a value of the wrong type, too long or out
  * of its allowed set is rejected, never ignored.
  *
- * Every PayPlug method also accepts the front `return_url` and `cancel_url` (PRE-3955): this reader
+ * Every PayPlug method also accepts the front `return_url` and `cancel_url`: this reader
  * only checks their type and length, their allowlist is checked by the code that uses them.
  */
 final class PaymentRequestPayloadReader
