@@ -57,6 +57,49 @@ final class HasNoGatewayChannelConflictValidatorTest extends ConstraintValidator
             ->assertRaised();
     }
 
+    /**
+     * Parameters are escaped: PaymentMethodValidator sends the violation messages to the admin flashes, which render them with |raw.
+     */
+    public function testValidate_markupInTheNames_isEscapedInTheParameters(): void
+    {
+        $channel = $this->channel('WEB<b>');
+
+        $this->givenEnabledGateways([
+            $this->paymentMethod(id: 7, channels: [$channel], name: '<script>alert(1)</script>'),
+        ]);
+
+        $this->validator->validate(
+            $this->paymentMethod(id: 8, channels: [$channel]),
+            new HasNoGatewayChannelConflict(),
+        );
+
+        $this->buildViolation('payplug_sylius_payplug_plugin.form.gateway_channel_conflict')
+            ->setParameter('%channel%', 'WEB&lt;b&gt;')
+            ->setParameter('%payment_method%', '&lt;script&gt;alert(1)&lt;/script&gt;')
+            ->atPath('property.path.channels')
+            ->assertRaised();
+    }
+
+    public function testValidate_ampersandAndApostropheInTheName_areEscapedAsEntities(): void
+    {
+        $channel = $this->channel('WEB_FR');
+
+        $this->givenEnabledGateways([
+            $this->paymentMethod(id: 7, channels: [$channel], name: "R&D l'atelier"),
+        ]);
+
+        $this->validator->validate(
+            $this->paymentMethod(id: 8, channels: [$channel]),
+            new HasNoGatewayChannelConflict(),
+        );
+
+        $this->buildViolation('payplug_sylius_payplug_plugin.form.gateway_channel_conflict')
+            ->setParameter('%channel%', 'WEB_FR')
+            ->setParameter('%payment_method%', 'R&amp;D l&#039;atelier')
+            ->atPath('property.path.channels')
+            ->assertRaised();
+    }
+
     public function testValidate_disjointChannels_addsNoViolation(): void
     {
         $this->givenEnabledGateways([

@@ -166,6 +166,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   when the order's customer has an account, is refused with an error on the field (422) and leaves
   the order and its customer unchanged; emails are matched without regard to case (see
   [UPGRADE.md](UPGRADE.md))
+- The Oney popin rate and the values placed into the PayPlug back-office error messages are escaped
+  before being inserted into their text; the links and bold text of these messages are unchanged
 
 ### Breaking changes for anyone extending the plugin
 
