@@ -120,6 +120,9 @@
             "yarn --cwd vendor/sylius/test-application build"
         ]
     },
+    "scripts-descriptions": {
+        "phpunit:all": "Run every PHPUnit test, database group included (--exclude-group none overrides the exclusion in phpunit.xml.dist)"
+    },
     "extra": {
         "public-dir": "vendor/sylius/test-application/public",
         "symfony": {
