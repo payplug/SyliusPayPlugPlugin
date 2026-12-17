@@ -804,6 +804,36 @@ final class CapturePaymentRequestHandlerTest extends TestCase
         self::assertTrue($paymentRequest->getResponseData()['retry']);
     }
 
+    /**
+     * Handled again before any PayPlug payment exists, a payment request whose payload was
+     * replaced by the outgoing body (and the front URLs) is refused explicitly: the body is not a
+     * shopper payload, and nothing is sent to PayPlug.
+     */
+    public function testReplacedPayloadOfAPaymentNotCreatedIsRefusedWithoutCallingPayplug(): void
+    {
+        $paymentRequest = $this->paymentRequest(WeroGatewayFactory::FACTORY_NAME, [
+            'amount' => 1000,
+            'currency' => 'EUR',
+            'hosted_payment' => ['return_url' => self::PLUGIN_RETURN_URL, 'cancel_url' => self::PLUGIN_RETURN_URL . '?status=canceled'],
+            'return_url' => self::FRONT_RETURN_URL,
+        ]);
+        $this->dataCreator->expects(self::never())->method('create');
+        $this->client->expects(self::never())->method('createPayment');
+        $this->expectTransition(PaymentRequestTransitions::TRANSITION_FAIL);
+
+        ($this->handler)(new CapturePaymentRequest('hash'));
+
+        self::assertSame([
+            'error' => 'payload.unknown_key',
+            'violations' => [
+                ['code' => 'payload.unknown_key', 'path' => 'payload.amount'],
+                ['code' => 'payload.unknown_key', 'path' => 'payload.currency'],
+                ['code' => 'payload.unknown_key', 'path' => 'payload.hosted_payment'],
+            ],
+        ], $paymentRequest->getResponseData());
+        self::assertSame([], $paymentRequest->getPayment()->getDetails());
+    }
+
     private function createdPayment(): PayplugPayment
     {
         return PayplugPayment::fromAttributes([
