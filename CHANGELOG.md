@@ -167,6 +167,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   order, except when the replaced payment took money (paid or authorized) while the order payment is not
   paid yet (new or processing): it is then applied again instead of ignored, and the order refers to it. A
   replaced payment that took money logs an error with the order number and both PayPlug ids
+- The Apple Pay routes called with a front `return_url` no longer write to the session: they add no
+  "payment cancelled" flash and store no order id for the Sylius thank-you page; without `return_url`
+  the Twig checkout is unchanged
 
 ### Removed
 - Drop Payum support
