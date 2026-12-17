@@ -33,10 +33,11 @@ final class HasNoGatewayChannelConflictValidator extends ConstraintValidator
             return;
         }
 
+        // Parameters are escaped: PaymentMethodValidator sends the violation messages to the admin flashes, which render them with |raw.
         foreach ($this->conflictChecker->findConflicts($value, $factoryName) as $conflict) {
             $this->context->buildViolation($constraint->message)
-                ->setParameter('%channel%', (string) $conflict['channel']->getCode())
-                ->setParameter('%payment_method%', (string) $conflict['paymentMethod']->getName())
+                ->setParameter('%channel%', $this->escape((string) $conflict['channel']->getCode()))
+                ->setParameter('%payment_method%', $this->escape((string) $conflict['paymentMethod']->getName()))
                 ->atPath('channels')
                 ->addViolation();
         }
@@ -60,5 +61,10 @@ final class HasNoGatewayChannelConflictValidator extends ConstraintValidator
         }
 
         return $gatewayConfig->getFactoryName();
+    }
+
+    private function escape(string $value): string
+    {
+        return htmlspecialchars($value, \ENT_QUOTES | \ENT_SUBSTITUTE, 'UTF-8');
     }
 }

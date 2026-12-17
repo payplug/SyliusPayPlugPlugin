@@ -16,7 +16,11 @@
             </h4>
             <div class="alert-description">
                 {% if flash is iterable %}
-                    {{ flash.message|trans(flash.parameters, 'flashes')|raw }}
+                    {%- set parameters = {} -%}
+                    {%- for name, value in flash.parameters|default({}) -%}
+                        {%- set parameters = parameters|merge({(name): value|e}) -%}
+                    {%- endfor %}
+                    {{ flash.message|trans(parameters, 'flashes')|raw }}
                 {% else %}
                     {{ flash|trans({}, 'flashes')|raw }}
                 {% endif %}
