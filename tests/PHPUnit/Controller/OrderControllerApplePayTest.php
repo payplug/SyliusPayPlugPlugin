@@ -228,7 +228,7 @@ final class OrderControllerApplePayTest extends KernelTestCase
     public static function actionsWithAMethodOtherThanPost(): iterable
     {
         foreach (array_keys(self::ACTIONS) as $action) {
-            foreach (['GET', 'HEAD', 'PUT', 'DELETE'] as $method) {
+            foreach (['GET', 'HEAD', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'] as $method) {
                 yield $action . ' ' . $method => [$action, $method];
             }
         }
@@ -266,20 +266,22 @@ final class OrderControllerApplePayTest extends KernelTestCase
      * Goes through the router listener of the kernel with the router of tests/TestApplication: this
      * is where a request is answered 405, before the firewall and the controller run.
      *
-     * @dataProvider actions
+     * @dataProvider actionsWithAMethodOtherThanPost
      */
-    public function testAGetIsAnswered405WithPostAsTheOnlyAllowedMethod(string $action): void
-    {
+    public function testAMethodOtherThanPostIsAnswered405WithPostAsTheOnlyAllowedMethod(
+        string $action,
+        string $method,
+    ): void {
         $kernel = self::bootKernel();
         $router = self::getContainer()->get('router');
         self::assertInstanceOf(RouterInterface::class, $router);
-        $request = Request::create($this->path($action), 'GET');
+        $request = Request::create($this->path($action), $method);
 
         try {
             (new RouterListener($router, new RequestStack()))->onKernelRequest(
                 new RequestEvent($kernel, $request, HttpKernelInterface::MAIN_REQUEST),
             );
-            self::fail(sprintf('A GET request reached the "%s" route.', self::ACTIONS[$action][0]));
+            self::fail(sprintf('A %s request reached the "%s" route.', $method, self::ACTIONS[$action][0]));
         } catch (HttpException $exception) {
             self::assertSame(Response::HTTP_METHOD_NOT_ALLOWED, $exception->getStatusCode());
             self::assertSame(['Allow' => 'POST'], $exception->getHeaders());

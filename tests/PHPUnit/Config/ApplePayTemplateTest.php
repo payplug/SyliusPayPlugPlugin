@@ -4,36 +4,44 @@ declare(strict_types=1);
 
 namespace Tests\PayPlug\SyliusPayPlugPlugin\PHPUnit\Config;
 
-use PHPUnit\Framework\TestCase;
+use Sylius\TestApplication\Kernel;
+use Symfony\Bridge\Twig\Extension\RoutingExtension;
+use Symfony\Bundle\FrameworkBundle\Test\KernelTestCase;
+use Symfony\Component\Routing\RouterInterface;
 use Twig\Environment;
 use Twig\Loader\ArrayLoader;
 use Twig\TwigFilter;
 use Twig\TwigFunction;
 
-final class ApplePayTemplateTest extends TestCase
+final class ApplePayTemplateTest extends KernelTestCase
 {
     private const TEMPLATE = __DIR__ . '/../../../templates/shop/select_payment/_apple_pay.html.twig';
 
     private const ORDER_TOKEN = 'the-order-token';
+
+    protected static function getKernelClass(): string
+    {
+        return Kernel::class;
+    }
 
     /**
      * @return iterable<string, array{string, string}>
      */
     public static function routeAttributes(): iterable
     {
-        yield 'prepare' => ['data-validate-merchant-route', 'payplug_shop_checkout_apple_prepare'];
-        yield 'complete' => ['data-payment-authorized-route', 'payplug_shop_checkout_apple_confirm'];
-        yield 'cancel' => ['data-session-cancel-route', 'payplug_shop_checkout_apple_cancel'];
+        yield 'prepare' => ['data-validate-merchant-route', '/payplug/apple-pay/prepare/'];
+        yield 'complete' => ['data-payment-authorized-route', '/payplug/apple-pay/complete/'];
+        yield 'cancel' => ['data-session-cancel-route', '/payplug/apple-pay/cancel/'];
     }
 
     /**
      * @dataProvider routeAttributes
      */
-    public function testTheApplePayButtonCallsTheRouteOfTheOrderByItsToken(string $attribute, string $route): void
+    public function testTheApplePayButtonCallsTheRouteOfTheOrderByItsToken(string $attribute, string $path): void
     {
         self::assertSame(
             1,
-            substr_count($this->render(), sprintf('%s="/%s?tokenValue=%s"', $attribute, $route, self::ORDER_TOKEN)),
+            substr_count($this->render(), sprintf('%s="%s%s"', $attribute, $path, self::ORDER_TOKEN)),
         );
     }
 
@@ -43,10 +51,10 @@ final class ApplePayTemplateTest extends TestCase
         self::assertIsString($template);
 
         $twig = new Environment(new ArrayLoader(['apple_pay' => $template]), ['strict_variables' => true]);
-        $twig->addFunction(new TwigFunction(
-            'path',
-            static fn (string $name, array $parameters = []): string => '/' . $name . '?' . http_build_query($parameters),
-        ));
+        self::bootKernel();
+        $router = self::getContainer()->get('router');
+        self::assertInstanceOf(RouterInterface::class, $router);
+        $twig->addExtension(new RoutingExtension($router));
         $twig->addFunction(new TwigFunction('asset', static fn (string $path): string => '/' . $path));
         $twig->addFunction(new TwigFunction(
             'stimulus_controller',
