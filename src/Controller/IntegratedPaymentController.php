@@ -96,10 +96,14 @@ final class IntegratedPaymentController extends AbstractController
         $paymentData = $this->paymentDataCreator->create($payment);
         // Mandatory
         $paymentData['integration'] = PayPlugApiClientInterface::INTEGRATED_PAYMENT_INTEGRATION;
-        $this->logger->debug('Payplug Payment data for creation', $paymentData->getArrayCopy());
+        $logContext = ['order_id' => $order->getId(), 'payment_id' => $payment->getId()];
+        $this->logger->debug('[PayPlug] Integrated Payment creation', $logContext);
 
         $payplugPayment = $apiClient->createPayment($paymentData->getArrayCopy());
-        $this->logger->debug('PayPlug payment created', (array) $payplugPayment);
+        $this->logger->debug('[PayPlug] Integrated Payment created', [
+            ...$logContext,
+            'payplug_payment_id' => $payplugPayment->id,
+        ]);
 
         $paymentData['payment_id'] = $payplugPayment->id;
         $paymentData['is_live'] = $payplugPayment->is_live;
