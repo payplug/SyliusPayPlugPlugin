@@ -272,6 +272,44 @@ final class CaptureHostedPaymentRequestHandlerTest extends TestCase
         $this->handler->__invoke(new CaptureHostedPaymentRequest(null));
     }
 
+    public function testInvoke_onBankDecline_reportsTheDeclineAndStillCompletesThePaymentRequest(): void
+    {
+        $paymentRequest = $this->paymentRequestWithPayment(['hosted_fields_token' => 'hf_token_abc']);
+
+        $this->unifiedApiPaymentCreator->method('createPayment')->willReturn(new PaymentOutput(
+            200,
+            '{"id":"pay_1","execCode":"4001","message":"Transaction refused.","advice":{"action":"DO_NOT_RETRY"},"operationIds":["op_1"]}',
+            null,
+            null,
+            null,
+        ));
+
+        $paymentRequest->expects(self::once())->method('setResponseData')->with([
+            'status' => 200,
+            'outcome' => 'failed',
+            'exec_code' => '4001',
+            'decline' => ['reason' => 'Transaction refused.', 'retry_advice' => 'DO_NOT_RETRY'],
+        ]);
+        $this->orderStateMutator->expects(self::once())->method('apply')->with('42', PaymentOutcome::FAILED);
+        $this->stateMachine->expects(self::once())->method('apply')
+            ->with($paymentRequest, PaymentRequestTransitions::GRAPH, PaymentRequestTransitions::TRANSITION_COMPLETE);
+
+        $this->handler->__invoke(new CaptureHostedPaymentRequest(null));
+    }
+
+    public function testInvoke_onDirectSuccessWithSuccessExecCode_reportsThePaidOutcomeAlongsideTheStatus(): void
+    {
+        $paymentRequest = $this->paymentRequestWithPayment(['hosted_fields_token' => 'hf_token_abc']);
+
+        $this->unifiedApiPaymentCreator->method('createPayment')
+            ->willReturn(new PaymentOutput(201, '{"id":"pay_1","execCode":"0000"}', null, null, null));
+
+        $paymentRequest->expects(self::once())->method('setResponseData')
+            ->with(['status' => 201, 'outcome' => 'paid', 'exec_code' => '0000']);
+
+        $this->handler->__invoke(new CaptureHostedPaymentRequest(null));
+    }
+
     public function testInvoke_onRedirectOutcome_neverAppliesOrderStateMutator(): void
     {
         $paymentRequest = $this->paymentRequestWithPayment(['hosted_fields_token' => 'hf_token_abc']);
