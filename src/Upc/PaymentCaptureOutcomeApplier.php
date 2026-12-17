@@ -6,6 +6,8 @@ namespace PayPlug\SyliusPayPlugPlugin\Upc;
 
 use PayPlug\SyliusPayPlugPlugin\Command\PaymentCaptureFlow;
 use PayPlug\SyliusPayPlugPlugin\Exception\InvalidFrontUrlException;
+use PayPlug\SyliusPayPlugPlugin\Exception\InvalidPaymentRequestPayloadException;
+use PayPlug\SyliusPayPlugPlugin\PaymentRequest\CheckoutSessionReader;
 use PayplugUnifiedCore\Contracts\IOrderStateMutator;
 use PayplugUnifiedCore\DataValues\PaymentOutcome;
 use PayplugUnifiedCore\Output\PaymentOutput;
@@ -15,7 +17,6 @@ use Sylius\Abstraction\StateMachine\StateMachineInterface;
 use Sylius\Component\Core\Model\PaymentInterface;
 use Sylius\Component\Payment\Model\PaymentRequestInterface;
 use Sylius\Component\Payment\PaymentRequestTransitions;
-use Symfony\Component\HttpFoundation\RequestStack;
 use Symfony\Component\HttpFoundation\Session\FlashBagAwareSessionInterface;
 
 /**
@@ -39,7 +40,7 @@ final class PaymentCaptureOutcomeApplier
         private LoggerInterface $logger,
         private StateMachineInterface $stateMachine,
         private IOrderStateMutator $orderStateMutator,
-        private RequestStack $requestStack,
+        private CheckoutSessionReader $checkoutSession,
     ) {
     }
 
@@ -49,11 +50,19 @@ final class PaymentCaptureOutcomeApplier
         \Throwable $e,
         PaymentCaptureFlow $flow,
     ): void {
-        $this->logger->error(\sprintf('[PayPlug][UPC] %s payment creation failed.', $flow->value), [
-            'sylius_payment_id' => $payment->getId(),
-            'error' => $e->getMessage(),
-        ]);
-        $paymentRequest->setResponseData(['error' => $e->getMessage()]);
+        if ($e instanceof InvalidPaymentRequestPayloadException) {
+            $this->logger->warning(\sprintf('[PayPlug][UPC] %s payment refused: invalid payment request payload.', $flow->value), [
+                'sylius_payment_id' => $payment->getId(),
+                'codes' => array_column($e->getViolations(), 'code'),
+            ]);
+            $paymentRequest->setResponseData($e->toResponseData());
+        } else {
+            $this->logger->error(\sprintf('[PayPlug][UPC] %s payment creation failed.', $flow->value), [
+                'sylius_payment_id' => $payment->getId(),
+                'error' => $e->getMessage(),
+            ]);
+            $paymentRequest->setResponseData(['error' => $e->getMessage()]);
+        }
         $this->notifyShopper();
         $this->stateMachine->apply($paymentRequest, PaymentRequestTransitions::GRAPH, PaymentRequestTransitions::TRANSITION_FAIL);
     }
@@ -75,18 +84,13 @@ final class PaymentCaptureOutcomeApplier
      * anything went wrong.
      *
      * A missing session is not an error to report: this runs from the CLI
-     * (UpdatePaymentStateCommand) and from worker contexts too, where Request::getSession()
-     * throws. There is no shopper to tell in those cases, and a failed payment must not turn
-     * into a 500 because there was nowhere to put the message.
+     * (UpdatePaymentStateCommand), from worker contexts and on the stateless Shop API too, where
+     * the session cannot be used. There is no shopper to tell in those cases, and a failed
+     * payment must not turn into a 500 because there was nowhere to put the message.
      */
     private function notifyShopper(): void
     {
-        $request = $this->requestStack->getMainRequest();
-        if (null === $request || !$request->hasSession()) {
-            return;
-        }
-
-        $session = $request->getSession();
+        $session = $this->checkoutSession->session();
         if (!$session instanceof FlashBagAwareSessionInterface) {
             return;
         }

@@ -10,7 +10,10 @@ use PayPlug\SyliusPayPlugPlugin\ApiClient\PayPlugApiClientInterface;
 use PayPlug\SyliusPayPlugPlugin\Command\CapturePaymentRequest;
 use PayPlug\SyliusPayPlugPlugin\Creator\PayPlugPaymentDataCreator;
 use PayPlug\SyliusPayPlugPlugin\Exception\InvalidFrontUrlException;
+use PayPlug\SyliusPayPlugPlugin\Exception\InvalidPaymentRequestPayloadException;
 use PayPlug\SyliusPayPlugPlugin\Gateway\PproPaymentMethods;
+use PayPlug\SyliusPayPlugPlugin\PaymentRequest\CheckoutSessionReader;
+use PayPlug\SyliusPayPlugPlugin\PaymentRequest\PaymentRequestPayloadReader;
 use PayPlug\SyliusPayPlugPlugin\Ppro\PproConfigurationRefresherInterface;
 use PayPlug\SyliusPayPlugPlugin\Ppro\PproRefusalClassifier;
 use PayPlug\SyliusPayPlugPlugin\Url\FrontReturnStatus;
@@ -33,6 +36,8 @@ final class CapturePaymentRequestHandler
 {
     private const PPRO_NOT_AVAILABLE_MESSAGE = 'payplug_sylius_payplug_plugin.error.ppro_not_available';
 
+    private const PAYMENT_ERROR_MESSAGE = 'payplug_sylius_payplug_plugin.error.api_unknow_error';
+
     public function __construct(
         private PaymentRequestProviderInterface $paymentRequestProvider,
         private StateMachineInterface $stateMachine,
@@ -44,6 +49,8 @@ final class CapturePaymentRequestHandler
         private PproConfigurationRefresherInterface $pproConfigurationRefresher,
         private PproRefusalClassifier $pproRefusalClassifier,
         private RequestStack $requestStack,
+        private PaymentRequestPayloadReader $payloadReader,
+        private CheckoutSessionReader $checkoutSession,
     ) {}
 
     public function __invoke(CapturePaymentRequest $capturePaymentRequest): void
@@ -89,10 +96,36 @@ final class CapturePaymentRequestHandler
             return;
         }
 
-        $client = $this->apiClientFactory->createForPaymentMethod($method);
-        $data = $this->paymentDataCreator->create($payment)->getArrayCopy();
-        $data['hosted_payment'] = $hostedPayment;
+        try {
+            $payload = $this->payloadReader->read($paymentRequest->getPayload(), $method->getGatewayConfig()?->getFactoryName());
+            $this->payloadReader->assertOneyChoiceOffered($payload, $method->getGatewayConfig());
+            $data = $this->paymentDataCreator->create($payment, [], $payload)->getArrayCopy();
+        } catch (InvalidPaymentRequestPayloadException $exception) {
+            $this->refusePayload($paymentRequest, $method, $exception);
 
+            return;
+        }
+
+        $data['hosted_payment'] = $hostedPayment;
+        $this->createPayplugPayment($paymentRequest, $payment, $method, $data, $frontUrls);
+    }
+
+    /**
+     * Sends the payment to PayPlug, then stores its id and redirect URL on the payment and the
+     * payment request, or fails the payment request when PayPlug refuses it.
+     *
+     * @param array<mixed> $data the body sent to PayPlug
+     */
+    private function createPayplugPayment(
+        PaymentRequestInterface $paymentRequest,
+        PaymentInterface $payment,
+        PaymentMethodInterface $method,
+        array $data,
+        FrontReturnUrls $frontUrls,
+    ): void {
+        $client = $this->apiClientFactory->createForPaymentMethod($method);
+
+        // Replaces the shopper's payload, already read by __invoke(), by the body sent to PayPlug and the front URLs.
         $paymentRequest->setPayload([...$data, ...$frontUrls->toPayload()]);
 
         try {
@@ -121,6 +154,24 @@ final class CapturePaymentRequestHandler
             $paymentRequest,
             PaymentRequestTransitions::GRAPH,
             PaymentRequestTransitions::TRANSITION_COMPLETE,
+        );
+    }
+
+    private function refusePayload(
+        PaymentRequestInterface $paymentRequest,
+        PaymentMethodInterface $method,
+        InvalidPaymentRequestPayloadException $exception,
+    ): void {
+        $this->logger->warning('[PayPlug] Payment request refused: invalid payment request payload.', [
+            'factory_name' => $method->getGatewayConfig()?->getFactoryName(),
+            'codes' => array_column($exception->getViolations(), 'code'),
+        ]);
+        $paymentRequest->setResponseData($exception->toResponseData());
+        $this->addErrorFlash(self::PAYMENT_ERROR_MESSAGE);
+        $this->stateMachine->apply(
+            $paymentRequest,
+            PaymentRequestTransitions::GRAPH,
+            PaymentRequestTransitions::TRANSITION_FAIL,
         );
     }
 
@@ -161,7 +212,7 @@ final class CapturePaymentRequestHandler
                 $responseData['redirect_url'] = $redirectUrl;
             }
             $responseData['error'] = self::PPRO_NOT_AVAILABLE_MESSAGE;
-            $this->addErrorFlash();
+            $this->addErrorFlash(self::PPRO_NOT_AVAILABLE_MESSAGE);
         }
 
         $paymentRequest->setResponseData($responseData);
@@ -186,15 +237,18 @@ final class CapturePaymentRequestHandler
     /**
      * Only for the Twig checkout: a decoupled frontend reads `redirect_url` and `error` from the
      * response data, and a flash would stay in its session until some unrelated page shows it.
+     * No session is touched on a stateless firewall, a stateless route or in a worker.
      */
-    private function addErrorFlash(): void
+    private function addErrorFlash(string $message): void
     {
         $request = $this->requestStack->getCurrentRequest();
-        $isTwigCheckout = null !== $request && 'html' === $request->getRequestFormat() && !$request->isXmlHttpRequest();
-        $session = $isTwigCheckout && $request->hasSession() ? $request->getSession() : null;
+        if (null === $request || 'html' !== $request->getRequestFormat() || $request->isXmlHttpRequest()) {
+            return;
+        }
 
+        $session = $this->checkoutSession->session();
         if ($session instanceof FlashBagAwareSessionInterface) {
-            $session->getFlashBag()->add('error', self::PPRO_NOT_AVAILABLE_MESSAGE);
+            $session->getFlashBag()->add('error', $message);
         }
     }
 }

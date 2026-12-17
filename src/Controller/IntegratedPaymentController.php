@@ -93,7 +93,15 @@ final class IntegratedPaymentController extends AbstractController
 
         $payment->setMethod($paymentMethod);
 
-        $paymentData = $this->paymentDataCreator->create($payment);
+        try {
+            $paymentData = $this->paymentDataCreator->create($payment);
+        } catch (InvalidPaymentRequestPayloadException $exception) {
+            $this->logger->warning('[PayPlug] Integrated Payment refused: the selected saved card cannot be used.', [
+                'codes' => array_column($exception->getViolations(), 'code'),
+            ]);
+
+            return new JsonResponse(['error' => $exception->getViolationCode()], Response::HTTP_UNPROCESSABLE_ENTITY);
+        }
         // Mandatory
         $paymentData['integration'] = PayPlugApiClientInterface::INTEGRATED_PAYMENT_INTEGRATION;
         $logContext = ['order_id' => $order->getId(), 'payment_id' => $payment->getId()];

@@ -9,11 +9,20 @@ use Payplug\Exception\BadRequestException;
 use Payplug\Resource\Payment as PayplugPayment;
 use PayPlug\SyliusPayPlugPlugin\ApiClient\PayPlugApiClientFactoryInterface;
 use PayPlug\SyliusPayPlugPlugin\ApiClient\PayPlugApiClientInterface;
+use PayPlug\SyliusPayPlugPlugin\Checker\CanSaveCardCheckerInterface;
+use PayPlug\SyliusPayPlugPlugin\Checker\PayplugFeatureChecker;
+use PayPlug\SyliusPayPlugPlugin\Checker\SavedCardAccessChecker;
 use PayPlug\SyliusPayPlugPlugin\Command\CapturePaymentRequest;
 use PayPlug\SyliusPayPlugPlugin\Command\Handler\CapturePaymentRequestHandler;
 use PayPlug\SyliusPayPlugPlugin\Creator\PayPlugPaymentDataCreator;
+use PayPlug\SyliusPayPlugPlugin\Entity\Card;
 use PayPlug\SyliusPayPlugPlugin\Gateway\ApplePayGatewayFactory;
+use PayPlug\SyliusPayPlugPlugin\Gateway\OneyGatewayFactory;
+use PayPlug\SyliusPayPlugPlugin\Gateway\PayPlugGatewayFactory;
 use PayPlug\SyliusPayPlugPlugin\Gateway\WeroGatewayFactory;
+use PayPlug\SyliusPayPlugPlugin\PaymentRequest\CheckoutSessionReader;
+use PayPlug\SyliusPayPlugPlugin\PaymentRequest\PaymentRequestPayload;
+use PayPlug\SyliusPayPlugPlugin\PaymentRequest\PaymentRequestPayloadReader;
 use PayPlug\SyliusPayPlugPlugin\Ppro\PproConfigurationRefresherInterface;
 use PayPlug\SyliusPayPlugPlugin\Ppro\PproRefreshResult;
 use PayPlug\SyliusPayPlugPlugin\Ppro\PproRefusalClassifier;
@@ -29,12 +38,18 @@ use Sylius\Bundle\CoreBundle\OrderPay\Provider\FinalUrlProviderInterface;
 use Sylius\Bundle\CoreBundle\OrderPay\Provider\UrlProviderInterface;
 use Sylius\Bundle\PaymentBundle\Provider\PaymentRequestProviderInterface;
 use Sylius\Bundle\PayumBundle\Model\GatewayConfig;
+use Sylius\Component\Core\Model\Address;
 use Sylius\Component\Core\Model\Channel;
+use Sylius\Component\Core\Model\Customer;
 use Sylius\Component\Core\Model\Order;
 use Sylius\Component\Core\Model\Payment;
 use Sylius\Component\Core\Model\PaymentMethod;
+use Sylius\Component\Core\Model\Shipment;
 use Sylius\Component\Payment\Model\PaymentRequest;
 use Sylius\Component\Payment\PaymentRequestTransitions;
+use Sylius\Component\Resource\Repository\RepositoryInterface;
+use Symfony\Bundle\SecurityBundle\Security;
+use Symfony\Bundle\SecurityBundle\Security\FirewallConfig;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\RequestStack;
 use Symfony\Component\HttpFoundation\Session\Session;
@@ -74,6 +89,10 @@ final class CapturePaymentRequestHandlerTest extends TestCase
 
     private RequestStack $requestStack;
 
+    private Security&MockObject $security;
+
+    private RepositoryInterface&MockObject $payplugCardRepository;
+
     private PayPlugApiClientFactoryInterface&MockObject $clientFactory;
 
     private PayPlugPaymentDataCreator&MockObject $dataCreator;
@@ -94,6 +113,8 @@ final class CapturePaymentRequestHandlerTest extends TestCase
         $this->finalUrlProvider->method('getUrl')->willReturn(self::RETRY_URL);
         $this->logger = $this->createMock(LoggerInterface::class);
         $this->requestStack = new RequestStack();
+        $this->security = $this->createMock(Security::class);
+        $this->payplugCardRepository = $this->createMock(RepositoryInterface::class);
 
         $this->clientFactory = $this->createMock(PayPlugApiClientFactoryInterface::class);
         $this->clientFactory->method('createForPaymentMethod')->willReturn($this->client);
@@ -113,6 +134,7 @@ final class CapturePaymentRequestHandlerTest extends TestCase
     private function handler(
         bool $withShop = true,
         ?ReturnUrlProviderInterface $returnUrlProvider = null,
+        ?PayPlugPaymentDataCreator $dataCreator = null,
     ): CapturePaymentRequestHandler
     {
         $frontUrlResolver = new FrontUrlResolver(new FrontUrlValidator(['WEB_FR' => ['http://localhost:3010/']]));
@@ -121,7 +143,7 @@ final class CapturePaymentRequestHandlerTest extends TestCase
             $this->paymentRequestProvider,
             $this->stateMachine,
             $this->clientFactory,
-            $this->dataCreator,
+            $dataCreator ?? $this->dataCreator,
             $returnUrlProvider ?? new ReturnUrlProvider(
                 $this->urlGenerator,
                 $withShop ? $this->afterPayUrlProvider : null,
@@ -132,7 +154,29 @@ final class CapturePaymentRequestHandlerTest extends TestCase
             $this->refresher,
             new PproRefusalClassifier(),
             $this->requestStack,
+            new PaymentRequestPayloadReader(),
+            new CheckoutSessionReader($this->requestStack, $this->security),
         );
+    }
+
+    /**
+     * The real creator, with one-click enabled and no customer context, as in a messenger worker.
+     */
+    private function useTheRealDataCreator(): void
+    {
+        $canSaveCardChecker = $this->createMock(CanSaveCardCheckerInterface::class);
+        $featureChecker = $this->createMock(PayplugFeatureChecker::class);
+        $featureChecker->method('isOneClickEnabled')->willReturn(true);
+        $urlGenerator = $this->createMock(\Symfony\Component\Routing\Generator\UrlGeneratorInterface::class);
+        $urlGenerator->method('generate')->willReturn('https://shop.test/notify');
+
+        $this->handler = $this->handler(dataCreator: new PayPlugPaymentDataCreator(
+            $canSaveCardChecker,
+            new SavedCardAccessChecker($this->payplugCardRepository, $featureChecker),
+            new CheckoutSessionReader($this->requestStack),
+            $featureChecker,
+            $urlGenerator,
+        ));
     }
 
     public function testCountryRefusalOnPproRefreshesAndRedirectsToOrderPage(): void
@@ -226,6 +270,8 @@ final class CapturePaymentRequestHandlerTest extends TestCase
         yield 'JSON request format' => [$json];
 
         yield 'XHR request' => [new Request([], [], [], [], [], ['HTTP_X_REQUESTED_WITH' => 'XMLHttpRequest'])];
+
+        yield 'stateless route' => [new Request([], [], ['_stateless' => true])];
     }
 
     public function testRefusalLogSaysWhetherTheLimitsWereRefreshed(): void
@@ -515,12 +561,299 @@ final class CapturePaymentRequestHandlerTest extends TestCase
         self::assertSame('payplug_sylius_payplug_plugin.error.ppro_not_available', $data['error']);
     }
 
+    /**
+     * The installment choice sent in the payload is the one PayPlug receives.
+     */
+    public function testOneyX4PayloadIsTheChoiceSentToPayplug(): void
+    {
+        $this->useTheRealDataCreator();
+        $paymentRequest = $this->paymentRequest(OneyGatewayFactory::FACTORY_NAME, ['oney_payment_choice' => 'oney_x4_with_fees']);
+        $this->client->expects(self::once())->method('createPayment')
+            ->with(self::callback(static fn (array $data): bool => 'oney_x4_with_fees' === $data['payment_method']))
+            ->willReturn($this->createdPayment());
+        $this->expectTransition(PaymentRequestTransitions::TRANSITION_COMPLETE);
+
+        ($this->handler)(new CapturePaymentRequest('hash'));
+
+        self::assertSame('pay_123', $paymentRequest->getPayment()->getDetails()['payment_id']);
+    }
+
+    public function testOneyWithoutChoiceAndWithoutSessionFailsWithoutCallingPayplug(): void
+    {
+        $this->useTheRealDataCreator();
+        $paymentRequest = $this->paymentRequest(OneyGatewayFactory::FACTORY_NAME, null);
+        $this->client->expects(self::never())->method('createPayment');
+        $this->expectTransition(PaymentRequestTransitions::TRANSITION_FAIL);
+
+        ($this->handler)(new CapturePaymentRequest('hash'));
+
+        self::assertSame('payload.oney_choice_required', $paymentRequest->getResponseData()['error']);
+    }
+
+    public function testOneyChoiceNotOfferedByTheMethodFeesForFailsWithoutCallingPayplug(): void
+    {
+        $this->useTheRealDataCreator();
+        $paymentRequest = $this->paymentRequest(OneyGatewayFactory::FACTORY_NAME, ['oney_payment_choice' => 'oney_x4_with_fees']);
+        $paymentRequest->getMethod()?->getGatewayConfig()?->setConfig(['fees_for' => 'merchant']);
+        $this->client->expects(self::never())->method('createPayment');
+        $this->expectTransition(PaymentRequestTransitions::TRANSITION_FAIL);
+
+        ($this->handler)(new CapturePaymentRequest('hash'));
+
+        self::assertSame([
+            'error' => 'payload.invalid_value',
+            'violations' => [['code' => 'payload.invalid_value', 'path' => 'payload.oney_payment_choice']],
+        ], $paymentRequest->getResponseData());
+    }
+
+    public function testOneyChoiceOfferedByTheMethodFeesForIsSentToPayplug(): void
+    {
+        $this->useTheRealDataCreator();
+        $paymentRequest = $this->paymentRequest(OneyGatewayFactory::FACTORY_NAME, ['oney_payment_choice' => 'oney_x3_without_fees']);
+        $paymentRequest->getMethod()?->getGatewayConfig()?->setConfig(['fees_for' => 'merchant']);
+        $this->client->expects(self::once())->method('createPayment')
+            ->with(self::callback(static fn (array $data): bool => 'oney_x3_without_fees' === $data['payment_method']))
+            ->willReturn($this->createdPayment());
+        $this->expectTransition(PaymentRequestTransitions::TRANSITION_COMPLETE);
+
+        ($this->handler)(new CapturePaymentRequest('hash'));
+    }
+
+    /**
+     * A Twig checkout lands back on the order page: the refusal is shown there.
+     */
+    public function testRefusedPayloadAddsTheGenericErrorFlashOnTwig(): void
+    {
+        $request = new Request();
+        $request->setSession(new Session(new MockArraySessionStorage()));
+        $this->requestStack->push($request);
+        $this->paymentRequest(PayPlugGatewayFactory::FACTORY_NAME, ['foo' => 'bar']);
+        $this->expectTransition(PaymentRequestTransitions::TRANSITION_FAIL);
+
+        ($this->handler)(new CapturePaymentRequest('hash'));
+
+        self::assertSame(
+            ['payplug_sylius_payplug_plugin.error.api_unknow_error'],
+            $request->getSession()->getFlashBag()->peek('error'),
+        );
+    }
+
+    /**
+     * @dataProvider headlessRequests
+     */
+    public function testRefusedPayloadAddsNoFlashForAHeadlessRequest(Request $request): void
+    {
+        $request->setSession(new Session(new MockArraySessionStorage()));
+        $this->requestStack->push($request);
+        $paymentRequest = $this->paymentRequest(PayPlugGatewayFactory::FACTORY_NAME, ['foo' => 'bar']);
+
+        ($this->handler)(new CapturePaymentRequest('hash'));
+
+        self::assertSame([], $request->getSession()->getFlashBag()->peekAll());
+        self::assertSame('payload.unknown_key', $paymentRequest->getResponseData()['error']);
+    }
+
+    /**
+     * An html request on a stateless firewall (a Shop API client asking for text/html) must not
+     * touch the session: the session here throws as soon as it is used.
+     */
+    public function testRefusedPayloadOnAStatelessFirewallTouchesNoSession(): void
+    {
+        $this->pushStatelessFirewallRequest();
+        $paymentRequest = $this->paymentRequest(PayPlugGatewayFactory::FACTORY_NAME, ['foo' => 'bar']);
+        $this->expectTransition(PaymentRequestTransitions::TRANSITION_FAIL);
+
+        ($this->handler)(new CapturePaymentRequest('hash'));
+
+        self::assertSame('payload.unknown_key', $paymentRequest->getResponseData()['error']);
+    }
+
+    public function testPproRefusalOnAStatelessFirewallTouchesNoSession(): void
+    {
+        $this->pushStatelessFirewallRequest();
+        $paymentRequest = $this->paymentRequest(WeroGatewayFactory::FACTORY_NAME);
+        $this->client->method('createPayment')->willThrowException(new BadRequestException('Bad request', self::COUNTRY_REFUSAL, 400));
+        $this->refresher->method('refreshIfStale')->willReturn(new PproRefreshResult(true));
+
+        ($this->handler)(new CapturePaymentRequest('hash'));
+
+        self::assertSame('payplug_sylius_payplug_plugin.error.ppro_not_available', $paymentRequest->getResponseData()['error']);
+    }
+
+    private function pushStatelessFirewallRequest(): void
+    {
+        $request = new Request();
+        $request->setSession(new Session(new MockArraySessionStorage(), usageReporter: static function (): void {
+            throw new \LogicException('Session used on a stateless request.');
+        }));
+        $this->requestStack->push($request);
+        $this->security->method('getFirewallConfig')->willReturn(new FirewallConfig('api_shop', 'user_checker', stateless: true));
+    }
+
+    public function testRefusedPayloadInAWorkerAddsNoFlash(): void
+    {
+        $paymentRequest = $this->paymentRequest(PayPlugGatewayFactory::FACTORY_NAME, ['foo' => 'bar']);
+        $this->expectTransition(PaymentRequestTransitions::TRANSITION_FAIL);
+
+        ($this->handler)(new CapturePaymentRequest('hash'));
+
+        self::assertSame('payload.unknown_key', $paymentRequest->getResponseData()['error']);
+    }
+
+    public function testSavedCardPayloadSendsTheCardAliasWithThePayerAsInitiator(): void
+    {
+        $this->useTheRealDataCreator();
+        $paymentRequest = $this->paymentRequest(PayPlugGatewayFactory::FACTORY_NAME, ['payplug_card_choice' => '5']);
+        $this->payplugCardRepository->method('find')->with(5)->willReturn($this->savedCardOf($paymentRequest));
+        $this->client->expects(self::once())->method('createPayment')
+            ->with(self::callback(static fn (array $data): bool => 'card_alias_5' === $data['payment_method'] && 'PAYER' === $data['initiator'] && false === $data['allow_save_card']))
+            ->willReturn($this->createdPayment());
+        $this->expectTransition(PaymentRequestTransitions::TRANSITION_COMPLETE);
+
+        ($this->handler)(new CapturePaymentRequest('hash'));
+    }
+
+    public function testCardOfAnotherCustomerFailsThePaymentRequestWithoutCallingPayplug(): void
+    {
+        $this->useTheRealDataCreator();
+        $paymentRequest = $this->paymentRequest(PayPlugGatewayFactory::FACTORY_NAME, ['payplug_card_choice' => '5']);
+        $card = $this->savedCardOf($paymentRequest)->setCustomer(new Customer());
+        $this->payplugCardRepository->method('find')->with(5)->willReturn($card);
+        $this->client->expects(self::never())->method('createPayment');
+        $this->expectTransition(PaymentRequestTransitions::TRANSITION_FAIL);
+        $this->logger->expects(self::once())->method('warning');
+        $this->logger->expects(self::never())->method('error');
+
+        ($this->handler)(new CapturePaymentRequest('hash'));
+
+        self::assertSame([
+            'error' => 'payload.card_not_available',
+            'violations' => [['code' => 'payload.card_not_available', 'path' => 'payload.payplug_card_choice']],
+        ], $paymentRequest->getResponseData());
+        self::assertArrayNotHasKey('status', $paymentRequest->getPayment()->getDetails());
+    }
+
+    public function testInvalidPayloadFailsThePaymentRequestAndNeverCallsPayplug(): void
+    {
+        $paymentRequest = $this->paymentRequest(PayPlugGatewayFactory::FACTORY_NAME, ['payplug_card_choice' => '5', 'initiator' => 'MERCHANT']);
+        $this->dataCreator->expects(self::never())->method('create');
+        $this->client->expects(self::never())->method('createPayment');
+        $this->expectTransition(PaymentRequestTransitions::TRANSITION_FAIL);
+
+        ($this->handler)(new CapturePaymentRequest('hash'));
+
+        self::assertSame('payload.unknown_key', $paymentRequest->getResponseData()['error']);
+        self::assertSame([['code' => 'payload.unknown_key', 'path' => 'payload.initiator']], $paymentRequest->getResponseData()['violations']);
+    }
+
+    public function testPayloadIsNeverMergedIntoThePaymentDetails(): void
+    {
+        $this->useTheRealDataCreator();
+        $paymentRequest = $this->paymentRequest(OneyGatewayFactory::FACTORY_NAME, ['oney_payment_choice' => 'oney_x4_with_fees']);
+        $paymentRequest->getPayment()->setDetails(['existing' => 'kept']);
+        $this->client->method('createPayment')->willReturn($this->createdPayment());
+
+        ($this->handler)(new CapturePaymentRequest('hash'));
+
+        self::assertSame(
+            ['existing', 'status', 'factory_name', 'payment_id', 'payplug_response', 'redirect_url'],
+            array_keys($paymentRequest->getPayment()->getDetails()),
+        );
+    }
+
+    public function testPayloadIsReadBeforeItIsReplacedByTheOutgoingBody(): void
+    {
+        $paymentRequest = $this->paymentRequest(OneyGatewayFactory::FACTORY_NAME, ['oney_payment_choice' => 'oney_x4_with_fees']);
+        $this->dataCreator->expects(self::once())->method('create')
+            ->with($paymentRequest->getPayment(), [], new PaymentRequestPayload(oneyPaymentChoice: 'oney_x4_with_fees'));
+        $this->client->method('createPayment')->willReturn($this->createdPayment());
+
+        ($this->handler)(new CapturePaymentRequest('hash'));
+
+        self::assertArrayHasKey('hosted_payment', $paymentRequest->getPayload());
+    }
+
+    public function testAnEmptyPayloadBuildsThePaymentAsBefore(): void
+    {
+        $paymentRequest = $this->paymentRequest(WeroGatewayFactory::FACTORY_NAME, null);
+        $this->dataCreator->expects(self::once())->method('create')
+            ->with($paymentRequest->getPayment(), [], PaymentRequestPayload::empty());
+        $this->client->method('createPayment')->willReturn($this->createdPayment());
+        $this->expectTransition(PaymentRequestTransitions::TRANSITION_COMPLETE);
+
+        ($this->handler)(new CapturePaymentRequest('hash'));
+    }
+
+    /**
+     * A replayed message finds the payload already replaced by the outgoing body, which the
+     * payload contract would reject: the payment already created is returned without reading it.
+     */
+    public function testReplayedPaymentRequestDoesNotReadTheReplacedPayload(): void
+    {
+        $paymentRequest = $this->paymentRequest(PayPlugGatewayFactory::FACTORY_NAME, ['amount' => 1000, 'payment_method' => 'card_alias_5', 'hosted_payment' => []]);
+        $paymentRequest->getPayment()->setDetails([
+            'status' => PayPlugApiClientInterface::STATUS_CREATED,
+            'factory_name' => PayPlugGatewayFactory::FACTORY_NAME,
+            'payment_id' => 'pay_123',
+        ]);
+        $this->dataCreator->expects(self::never())->method('create');
+        $this->expectTransition(PaymentRequestTransitions::TRANSITION_COMPLETE);
+
+        ($this->handler)(new CapturePaymentRequest('hash'));
+
+        self::assertTrue($paymentRequest->getResponseData()['retry']);
+    }
+
+    /**
+     * Handled again before any PayPlug payment exists, a payment request whose payload was
+     * replaced by the outgoing body (and the front URLs) is refused explicitly: the body is not a
+     * shopper payload, and nothing is sent to PayPlug.
+     */
+    public function testReplacedPayloadOfAPaymentNotCreatedIsRefusedWithoutCallingPayplug(): void
+    {
+        $paymentRequest = $this->paymentRequest(WeroGatewayFactory::FACTORY_NAME, [
+            'amount' => 1000,
+            'currency' => 'EUR',
+            'hosted_payment' => ['return_url' => self::PLUGIN_RETURN_URL, 'cancel_url' => self::PLUGIN_RETURN_URL . '?status=canceled'],
+            'return_url' => self::FRONT_RETURN_URL,
+        ]);
+        $this->dataCreator->expects(self::never())->method('create');
+        $this->client->expects(self::never())->method('createPayment');
+        $this->expectTransition(PaymentRequestTransitions::TRANSITION_FAIL);
+
+        ($this->handler)(new CapturePaymentRequest('hash'));
+
+        self::assertSame([
+            'error' => 'payload.unknown_key',
+            'violations' => [
+                ['code' => 'payload.unknown_key', 'path' => 'payload.amount'],
+                ['code' => 'payload.unknown_key', 'path' => 'payload.currency'],
+                ['code' => 'payload.unknown_key', 'path' => 'payload.hosted_payment'],
+            ],
+        ], $paymentRequest->getResponseData());
+        self::assertSame([], $paymentRequest->getPayment()->getDetails());
+    }
+
     private function createdPayment(): PayplugPayment
     {
         return PayplugPayment::fromAttributes([
             'id' => 'pay_123',
             'hosted_payment' => ['payment_url' => 'https://secure.payplug.com/pay/123'],
         ]);
+    }
+
+    private function savedCardOf(PaymentRequest $paymentRequest): Card
+    {
+        /** @var Payment $payment */
+        $payment = $paymentRequest->getPayment();
+        /** @var Order $order */
+        $order = $payment->getOrder();
+        /** @var Customer $customer */
+        $customer = $order->getCustomer();
+        /** @var PaymentMethod $method */
+        $method = $payment->getMethod();
+
+        return (new Card())->setExternalId('card_alias_5')->setCustomer($customer)->setPaymentMethod($method);
     }
 
     private function expectTransition(string $transition): void
@@ -551,11 +884,20 @@ final class CapturePaymentRequestHandlerTest extends TestCase
         $method->setCode($factoryName);
         $method->setGatewayConfig($gatewayConfig);
 
+        $customer = new Customer();
+        $customer->setEmail('shopper@example.com');
+        $address = new Address();
+        $address->setCountryCode('FR');
+        $order->setCustomerWithAuthorization($customer);
+        $order->setBillingAddress($address);
+        $order->setShippingAddress($address);
+        $order->addShipment(new Shipment());
+
         $payment = new Payment();
-        $payment->setOrder($order);
         $payment->setMethod($method);
         $payment->setAmount(1000);
         $payment->setCurrencyCode('EUR');
+        $order->addPayment($payment);
 
         $paymentRequest = new PaymentRequest($payment, $method);
         $paymentRequest->setPayload($payload);

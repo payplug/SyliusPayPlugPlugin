@@ -235,6 +235,10 @@ Bancontact, Wero and Scalapay are shown only for the cart amounts and billing co
 
 The Scalapay installment widget can be shown on the product page, the cart page and at checkout once the merchant turns it on (it is off by default). You can check the [Scalapay widget documentation](https://github.com/payplug/SyliusPayPlugPlugin/wiki/Scalapay-Widget).
 
+## Headless payment request payload
+
+On the Shop API, the shopper's Oney installment plan and saved card are sent in the `payload` of the payment request, checked against a strict contract per payment method. You can check the [Headless payment request payload documentation](https://github.com/payplug/SyliusPayPlugPlugin/wiki/Headless-Payment-Request-Payload).
+
 ## Front return URLs
 
 A decoupled front can send `return_url` and `cancel_url` in the payload of a Shop API payment request, so the shopper lands back on the front after paying or cancelling. The URLs each channel accepts are configured under `pay_plug_sylius_pay_plug.headless.allowed_return_urls`. You can check the configuration, the payload contract and what the front does on return in [UPGRADE.md](UPGRADE.md#front-return-and-cancel-urls-pre-3955).
