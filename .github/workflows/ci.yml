@@ -169,11 +169,12 @@ jobs:
     # -----------------------------------------------------------------------
     # DATABASE — runs the `database` PHPUnit group, excluded from the runs
     #    above, against a real MariaDB, MySQL and PostgreSQL. MariaDB and
-    #    MySQL get their schema from the migrations; PostgreSQL from the
-    #    Doctrine mapping, since the plugin migrations are MySQL-only and
+    #    MySQL get their schema from the migrations. PostgreSQL gets it once
+    #    from the Doctrine mapping (`doctrine:schema:update`, since
     #    `doctrine:schema:create` tries to create the existing `public`
-    #    schema. The tests need neither fixtures nor built assets, so only
-    #    the Composer dependencies are installed.
+    #    schema), and once from the migrations in a leg that runs the full
+    #    PHPUnit suite. The tests need neither fixtures nor built assets, so
+    #    only the Composer dependencies are installed.
     #    Target: Sylius 2.1 / Symfony 7.4 / PHP 8.2.
     # -----------------------------------------------------------------------
     database:
@@ -194,6 +195,8 @@ jobs:
                         ready-command: 'mysql -h 127.0.0.1 -u root -e "SELECT 1"'
                         url: 'mysql://root@127.0.0.1:3306/test_application_test?serverVersion=mariadb-10.4.11'
                         schema-command: 'doctrine:migration:migrate'
+                        validate-schema: false
+                        test-command: 'composer phpunit:database'
                     -
                         name: 'MySQL 8.0'
                         image: 'mysql:8.0'
@@ -202,6 +205,8 @@ jobs:
                         ready-command: 'mysql -h 127.0.0.1 -u root -e "SELECT 1"'
                         url: 'mysql://root@127.0.0.1:3306/test_application_test?serverVersion=8.0'
                         schema-command: 'doctrine:migration:migrate'
+                        validate-schema: false
+                        test-command: 'composer phpunit:database'
                     -
                         name: 'PostgreSQL 16'
                         image: 'postgres:16'
@@ -210,6 +215,19 @@ jobs:
                         ready-command: 'pg_isready -h 127.0.0.1 -U postgres'
                         url: 'postgresql://postgres:app@127.0.0.1:5432/test_application_test?serverVersion=16&charset=utf8'
                         schema-command: 'doctrine:schema:update --force'
+                        validate-schema: false
+                        test-command: 'composer phpunit:database'
+                    # TODO(PRE-3988): enable validate-schema once the PostgreSQL id-default drift of the plugin tables is fixed.
+                    -
+                        name: 'PostgreSQL 16 - migrations, full suite'
+                        image: 'postgres:16'
+                        port: '5432'
+                        container-env: 'POSTGRES_PASSWORD=app'
+                        ready-command: 'pg_isready -h 127.0.0.1 -U postgres'
+                        url: 'postgresql://postgres:app@127.0.0.1:5432/test_application_test?serverVersion=16&charset=utf8'
+                        schema-command: 'doctrine:migration:migrate'
+                        validate-schema: false
+                        test-command: 'composer phpunit:all'
         env:
             APP_ENV: test
             DATABASE_URL: '${{ matrix.database.url }}'
@@ -268,8 +286,14 @@ jobs:
                     php -d memory_limit=-1 vendor/bin/console doctrine:database:create -n
                     php -d memory_limit=-1 vendor/bin/console $SCHEMA_COMMAND -n
             -
-                name: 'Run the database tests'
-                run: 'composer phpunit:database'
+                name: 'Validate the database schema'
+                if: matrix.database.validate-schema
+                run: 'php -d memory_limit=-1 vendor/bin/console doctrine:schema:validate -n'
+            -
+                name: 'Run the tests'
+                env:
+                    TEST_COMMAND: '${{ matrix.database.test-command }}'
+                run: '$TEST_COMMAND'
 
     sonarcloud:
         if: always() && !failure() && !cancelled() && github.base_ref == 'develop'
