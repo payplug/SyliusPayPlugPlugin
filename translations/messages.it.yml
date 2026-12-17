@@ -192,6 +192,7 @@ payplug_sylius_payplug_plugin:
             phone: |
                 Per favore, inserisci il tuo numero di cellulare:
             submit: Convalida e continua
+            email_unavailable: Questo indirizzo e-mail non può essere utilizzato qui. Usa un altro indirizzo.
         base_currency_not_euro: |
             Il canale #channel_code# : #payment_method# è disponibile solo per i canali la cui valuta è in EURO
         gateway_channel_conflict: >-

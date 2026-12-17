@@ -1,12 +1,15 @@
 import { Controller } from '@hotwired/stimulus';
 import $ from 'jquery';
 
+import { isReturnedForm } from './oney-payment_logic.js';
+
 /* stimulusFetch: 'lazy' */
 export default class extends Controller {
   static values = {
     modal: String,
     area: String,
     route: String,
+    errorMessage: String,
   }
   connect() {
     this.tabs();
@@ -51,13 +54,21 @@ export default class extends Controller {
   }
   modalAppear() {
     let path = this.routeValue;
-    $.get(path).then((data) => {
-      const modalTpl = document.querySelector('.modal');
-      this.modal = new window.bootstrap.Modal(modalTpl);
-      $(modalTpl).find('.modal-body').html(data);
-      this.modal.show();
+    $.get(path).done((data) => {
+      this.showModal(data);
       this.bindModalEvents();
+    }).fail(() => {
+      this.showModal(this.errorContent());
     });
+  }
+  errorContent() {
+    return $('<p>').text(this.errorMessageValue);
+  }
+  showModal(content) {
+    const modalTpl = document.querySelector('.modal');
+    this.modal = new window.bootstrap.Modal(modalTpl);
+    $(modalTpl).find('.modal-body').html(content);
+    this.modal.show();
   }
   modalSubmit(e) {
     if (!this.hasRouteValue) {
@@ -81,6 +92,10 @@ export default class extends Controller {
         }
       },
       error: (res) => {
+        if (!isReturnedForm(res.status)) {
+          $(this.modalValue).html(this.errorContent());
+          return;
+        }
         $(this.modalValue).html(res.responseText);
         this.bindModalEvents();
       },

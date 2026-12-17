@@ -212,6 +212,7 @@ payplug_sylius_payplug_plugin:
             phone: |
                 Merci de saisir votre numéro de téléphone portable :
             submit: Valider et continuer
+            email_unavailable: Cette adresse e-mail ne peut pas être utilisée ici. Utilisez une autre adresse.
         base_currency_not_euro: |
             Canal #channel_code# : #payment_method# n’est disponible que sur des canaux dont la devise est l’EURO
         gateway_channel_conflict: >-

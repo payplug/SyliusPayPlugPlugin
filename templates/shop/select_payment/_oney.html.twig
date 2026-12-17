@@ -14,7 +14,8 @@
 
 {% set values = {
     modal: '.oney-complete-info-popin',
-    area: 'body[data-route=sylius_shop_checkout_select_payment]'
+    area: 'body[data-route=sylius_shop_checkout_select_payment]',
+    errorMessage: 'sylius.ui.unexpected_error_occurred'|trans
 } %}
 
 {% if app.session is not null and app.session.flashbag.get('oney_has_error')|first is same as true %}
