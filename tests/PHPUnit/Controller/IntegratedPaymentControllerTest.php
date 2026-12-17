@@ -43,6 +43,7 @@ use Symfony\Component\HttpKernel\Exception\BadRequestHttpException;
 use Symfony\Component\Routing\Attribute\Route;
 use Symfony\Component\Security\Csrf\CsrfTokenManager;
 use Symfony\Component\Security\Csrf\TokenStorage\SessionTokenStorage;
+use Tests\PayPlug\SyliusPayPlugPlugin\PHPUnit\Support\RecordingLogger;
 
 final class IntegratedPaymentControllerTest extends TestCase
 {
@@ -76,16 +77,6 @@ final class IntegratedPaymentControllerTest extends TestCase
         $this->entityManager = $this->createMock(EntityManagerInterface::class);
         $this->logger = $this->createMock(LoggerInterface::class);
 
-        $this->controller = new IntegratedPaymentController(
-            $this->cartContext,
-            $this->paymentMethodRepository,
-            $this->orderRepository,
-            $this->paymentDataCreator,
-            $this->apiClientFactory,
-            $this->entityManager,
-            $this->logger,
-        );
-
         $sessionRequest = new Request();
         $sessionRequest->setSession(new Session(new MockArraySessionStorage()));
         $requestStack = new RequestStack();
@@ -94,7 +85,7 @@ final class IntegratedPaymentControllerTest extends TestCase
 
         $this->container = new Container();
         $this->container->set('security.csrf.token_manager', $this->csrfTokenManager);
-        $this->controller->setContainer($this->container);
+        $this->controller = $this->createController($this->logger);
     }
 
     /**
@@ -304,6 +295,28 @@ final class IntegratedPaymentControllerTest extends TestCase
 
         self::assertSame(409, $response->getStatusCode());
         self::assertSame(['error' => 'order_already_paid'], json_decode((string) $response->getContent(), true));
+    }
+
+    public function testInitPayment_logsOnlyTheOrderAndPaymentIdentifiers(): void
+    {
+        $this->paymentMethodRepository->method('find')->willReturn($this->payPlugPaymentMethod(channelCode: 'WEB_FR'));
+        $this->givenCartOnChannel('WEB_FR');
+        $shopper = ['first_name' => 'Jeanne', 'email' => 'jeanne@example.com', 'mobile_phone_number' => '+33612345678'];
+        $this->paymentDataCreator->method('create')->willReturn(new ArrayObject(['amount' => 4250, 'billing' => $shopper]));
+        $this->givenApiClient()->method('createPayment')->willReturn(PayplugPayment::fromAttributes([
+            'id' => 'pay_1',
+            'is_live' => false,
+            'billing' => $shopper,
+        ]));
+        $logger = new RecordingLogger();
+
+        $response = $this->createController($logger)->initPaymentAction($this->initRequest(), 42);
+
+        self::assertSame(201, $response->getStatusCode());
+        self::assertSame([
+            ['order_id' => 3, 'payment_id' => 7],
+            ['order_id' => 3, 'payment_id' => 7, 'payplug_payment_id' => 'pay_1'],
+        ], array_column($logger->records, 'context'));
     }
 
     public function testInitPayment_isReachableByPostOnly(): void
@@ -610,6 +623,22 @@ final class IntegratedPaymentControllerTest extends TestCase
 
         $this->expectNewPayPlugPaymentSaved($this->givenApiClient(), $payment);
         $this->assertCreated($this->initRequest('', ''));
+    }
+
+    private function createController(LoggerInterface $logger): IntegratedPaymentController
+    {
+        $controller = new IntegratedPaymentController(
+            $this->cartContext,
+            $this->paymentMethodRepository,
+            $this->orderRepository,
+            $this->paymentDataCreator,
+            $this->apiClientFactory,
+            $this->entityManager,
+            $logger,
+        );
+        $controller->setContainer($this->container);
+
+        return $controller;
     }
 
     private function initRequest(string $query = '', ?string $csrfToken = null): Request
