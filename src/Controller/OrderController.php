@@ -62,7 +62,7 @@ final class OrderController extends BaseOrderController
         defaults: [
             '_sylius' => self::APPLE_PAY_ROUTE_SYLIUS_CONFIGURATION,
         ],
-        methods: ['GET', 'POST'],
+        methods: ['POST'],
     )]
     public function initiateApplePaySessionAction(Request $request): Response
     {
@@ -122,7 +122,7 @@ final class OrderController extends BaseOrderController
         defaults: [
             '_sylius' => self::APPLE_PAY_ROUTE_SYLIUS_CONFIGURATION,
         ],
-        methods: ['GET', 'POST'],
+        methods: ['POST'],
     )]
     public function confirmApplePayPaymentAction(Request $request): Response
     {
@@ -203,7 +203,7 @@ final class OrderController extends BaseOrderController
         defaults: [
             '_sylius' => self::APPLE_PAY_ROUTE_SYLIUS_CONFIGURATION,
         ],
-        methods: ['GET', 'POST'],
+        methods: ['POST'],
     )]
     public function cancelApplePaySessionAction(Request $request): Response
     {
