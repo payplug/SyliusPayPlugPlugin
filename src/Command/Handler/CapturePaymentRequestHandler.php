@@ -106,10 +106,26 @@ final class CapturePaymentRequestHandler
             return;
         }
 
-        $client = $this->apiClientFactory->createForPaymentMethod($method);
         $data['hosted_payment'] = $hostedPayment;
+        $this->createPayplugPayment($paymentRequest, $payment, $method, $data, $frontUrls);
+    }
 
-        // Replaces the shopper's payload, read above, by the body sent to PayPlug and the front URLs.
+    /**
+     * Sends the payment to PayPlug, then stores its id and redirect URL on the payment and the
+     * payment request, or fails the payment request when PayPlug refuses it.
+     *
+     * @param array<mixed> $data the body sent to PayPlug
+     */
+    private function createPayplugPayment(
+        PaymentRequestInterface $paymentRequest,
+        PaymentInterface $payment,
+        PaymentMethodInterface $method,
+        array $data,
+        FrontReturnUrls $frontUrls,
+    ): void {
+        $client = $this->apiClientFactory->createForPaymentMethod($method);
+
+        // Replaces the shopper's payload, already read by __invoke(), by the body sent to PayPlug and the front URLs.
         $paymentRequest->setPayload([...$data, ...$frontUrls->toPayload()]);
 
         try {
