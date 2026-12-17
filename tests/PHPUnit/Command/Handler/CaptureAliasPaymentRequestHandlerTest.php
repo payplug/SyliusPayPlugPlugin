@@ -4,9 +4,13 @@ declare(strict_types=1);
 
 namespace Tests\PayPlug\SyliusPayPlugPlugin\PHPUnit\Command\Handler;
 
+use PayPlug\SyliusPayPlugPlugin\Checker\PayplugFeatureChecker;
+use PayPlug\SyliusPayPlugPlugin\Checker\SavedCardAccessChecker;
 use PayPlug\SyliusPayPlugPlugin\Command\CaptureAliasPaymentRequest;
 use PayPlug\SyliusPayPlugPlugin\Command\Handler\CaptureAliasPaymentRequestHandler;
 use PayPlug\SyliusPayPlugPlugin\Entity\Card;
+use PayPlug\SyliusPayPlugPlugin\PaymentRequest\CheckoutSessionReader;
+use PayPlug\SyliusPayPlugPlugin\PaymentRequest\PaymentRequestPayloadReader;
 use PayPlug\SyliusPayPlugPlugin\Resolver\SelectedCardResolver;
 use PayPlug\SyliusPayPlugPlugin\Upc\OrderAddressDtoCreator;
 use PayPlug\SyliusPayPlugPlugin\Upc\PaymentCaptureContextBuilder;
@@ -93,11 +97,13 @@ final class CaptureAliasPaymentRequestHandlerTest extends TestCase
         $this->afterPayUrlProvider = $this->createMock(UrlProviderInterface::class);
         $this->afterPayUrlProvider->method('getUrl')->willReturn('https://shop.test/order/00000042/pay');
 
+        $savedCardAccessChecker = new SavedCardAccessChecker($this->payplugCardRepository, $this->createConfiguredMock(PayplugFeatureChecker::class, ['isOneClickEnabled' => true]));
         $this->handler = new CaptureAliasPaymentRequestHandler(
             $this->paymentRequestProvider,
             $this->stateMachine,
             $this->unifiedApiPaymentCreator,
-            new SelectedCardResolver($this->requestStack, $this->payplugCardRepository),
+            new SelectedCardResolver(new CheckoutSessionReader($this->requestStack), new PaymentRequestPayloadReader(), $savedCardAccessChecker),
+            $savedCardAccessChecker,
             new PaymentCaptureContextBuilder(
                 $this->urlGenerator,
                 new ReturnUrlProvider($this->urlGenerator, $this->afterPayUrlProvider),
@@ -105,7 +111,7 @@ final class CaptureAliasPaymentRequestHandlerTest extends TestCase
                 new OrderAddressDtoCreator(),
                 $this->requestStack,
             ),
-            new PaymentCaptureOutcomeApplier($this->logger, $this->stateMachine, $this->orderStateMutator, $this->requestStack),
+            new PaymentCaptureOutcomeApplier($this->logger, $this->stateMachine, $this->orderStateMutator, new CheckoutSessionReader($this->requestStack)),
         );
     }
 
@@ -137,6 +143,7 @@ final class CaptureAliasPaymentRequestHandlerTest extends TestCase
         if (null !== $gatewayConfig) {
             $config = $this->createMock(GatewayConfigInterface::class);
             $config->method('getConfig')->willReturn($gatewayConfig);
+            $config->method('getFactoryName')->willReturn('payplug');
             $method->method('getGatewayConfig')->willReturn($config);
         }
 
@@ -168,6 +175,7 @@ final class CaptureAliasPaymentRequestHandlerTest extends TestCase
         $paymentRequest->method('getPayment')->willReturn($payment);
         $paymentRequest->method('getPayload')->willReturn($payload);
         $paymentRequest->method('getHash')->willReturn(Uuid::v4());
+        $paymentRequest->method('getPayload')->willReturn($payload);
 
         $this->paymentRequestProvider->method('provide')->willReturn($paymentRequest);
 
@@ -248,6 +256,54 @@ final class CaptureAliasPaymentRequestHandlerTest extends TestCase
         $this->unifiedApiPaymentCreator->expects(self::never())->method('createPayment');
         $this->stateMachine->expects(self::once())->method('apply')
             ->with($paymentRequest, PaymentRequestTransitions::GRAPH, PaymentRequestTransitions::TRANSITION_FAIL);
+
+        $this->handler->__invoke(new CaptureAliasPaymentRequest(null));
+    }
+
+    public function testInvoke_withAPayloadCardOfAnotherCustomer_failsThePaymentRequestWithTheExplicitError(): void
+    {
+        $paymentRequest = $this->paymentRequestWithSelectedCard(
+            $this->savedCard(),
+            cardCustomer: $this->createMock(CustomerInterface::class),
+            payload: ['payplug_card_choice' => (string) self::SELECTED_CARD_ID],
+        );
+
+        $this->unifiedApiPaymentCreator->expects(self::never())->method('createPayment');
+        $paymentRequest->expects(self::once())->method('setResponseData')->with([
+            'error' => 'payload.card_not_available',
+            'violations' => [['code' => 'payload.card_not_available', 'path' => 'payload.payplug_card_choice']],
+        ]);
+        $this->logger->expects(self::never())->method('error');
+        $this->logger->expects(self::once())->method('warning');
+        $this->stateMachine->expects(self::once())->method('apply')
+            ->with($paymentRequest, PaymentRequestTransitions::GRAPH, PaymentRequestTransitions::TRANSITION_FAIL);
+
+        $this->handler->__invoke(new CaptureAliasPaymentRequest(null));
+    }
+
+    public function testInvoke_withAnInvalidPayload_failsThePaymentRequestWithTheExplicitError(): void
+    {
+        $paymentRequest = $this->paymentRequestWithSelectedCard($this->savedCard(), payload: ['foo' => 'bar']);
+
+        $this->unifiedApiPaymentCreator->expects(self::never())->method('createPayment');
+        $paymentRequest->expects(self::once())->method('setResponseData')
+            ->with(self::callback(static fn (array $data): bool => 'payload.unknown_key' === $data['error']));
+        $this->stateMachine->expects(self::once())->method('apply')
+            ->with($paymentRequest, PaymentRequestTransitions::GRAPH, PaymentRequestTransitions::TRANSITION_FAIL);
+
+        $this->handler->__invoke(new CaptureAliasPaymentRequest(null));
+    }
+
+    public function testInvoke_withAPayloadCard_paysWithItInsteadOfTheSessionOne(): void
+    {
+        $paymentRequest = $this->paymentRequestWithSelectedCard($this->savedCard(), payload: ['payplug_card_choice' => (string) self::SELECTED_CARD_ID]);
+        $this->requestStack->getSession()->set('payplug_payment_method', '99');
+
+        $this->unifiedApiPaymentCreator->expects(self::once())->method('createPayment')
+            ->with(self::callback(static fn (PaymentDto $dto): bool => 'alias_existing_1' === $dto->aliasId))
+            ->willReturn(new PaymentOutput(201, '{"id":"pay_1"}', null, null, 'alias_existing_1'));
+        $this->stateMachine->expects(self::once())->method('apply')
+            ->with($paymentRequest, PaymentRequestTransitions::GRAPH, PaymentRequestTransitions::TRANSITION_COMPLETE);
 
         $this->handler->__invoke(new CaptureAliasPaymentRequest(null));
     }
