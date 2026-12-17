@@ -157,6 +157,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The Integrated Payment initialisation requires a CSRF token bound to the order, unless the
   application runs with CSRF protection off, and answers 403 (`invalid_csrf_token`) without it
   (see [UPGRADE.md](UPGRADE.md) if your theme overrides the Integrated Payment template or script)
+- The Integrated Payment initialisation no longer writes the PayPlug payment or the shopper's details
+  to the debug logs, only order and payment identifiers
 - A refused or failed Integrated Payment no longer leaves the shopper on an endless loader: an error
   message is shown, specific when the order is already paid, and the shopper can try again without
   reloading the page
