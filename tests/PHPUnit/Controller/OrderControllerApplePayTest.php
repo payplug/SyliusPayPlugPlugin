@@ -38,17 +38,24 @@ use Symfony\Component\DependencyInjection\Container;
 use Symfony\Component\ExpressionLanguage\ExpressionLanguage;
 use Symfony\Component\HttpFoundation\JsonResponse;
 use Symfony\Component\HttpFoundation\Request;
+use Symfony\Component\HttpFoundation\RequestStack;
 use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\HttpFoundation\Session\Session;
 use Symfony\Component\HttpFoundation\Session\Storage\MockArraySessionStorage;
+use Symfony\Component\HttpKernel\Event\RequestEvent;
+use Symfony\Component\HttpKernel\EventListener\RouterListener;
 use Symfony\Component\HttpKernel\Exception\HttpException;
 use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
+use Symfony\Component\HttpKernel\HttpKernelInterface;
 use Symfony\Component\Lock\LockFactory;
 use Symfony\Component\Lock\LockInterface;
 use Symfony\Component\Lock\PersistingStoreInterface;
 use Symfony\Component\Lock\SharedLockInterface;
 use Symfony\Component\Lock\Store\InMemoryStore;
+use Symfony\Component\Routing\Exception\MethodNotAllowedException;
 use Symfony\Component\Routing\Generator\UrlGeneratorInterface;
+use Symfony\Component\Routing\Matcher\UrlMatcher;
+use Symfony\Component\Routing\RequestContext;
 use Symfony\Component\Routing\RouteCollection;
 use Symfony\Component\Routing\RouterInterface;
 use Tests\PayPlug\SyliusPayPlugPlugin\PHPUnit\Support\RecordingLogger;
@@ -208,11 +215,77 @@ final class OrderControllerApplePayTest extends KernelTestCase
 
         self::assertStringEndsWith('/{tokenValue}', $route->getPath());
         self::assertStringNotContainsString('{id}', $route->getPath());
-        self::assertSame(['GET', 'POST'], $route->getMethods());
+        self::assertSame(['POST'], $route->getMethods());
         self::assertSame(
             ['method' => 'findOneBy', 'arguments' => [['tokenValue' => '$tokenValue']]],
             $route->getDefault('_sylius')['repository'] ?? null,
         );
+    }
+
+    /**
+     * @return iterable<string, array{string, string}>
+     */
+    public static function actionsWithAMethodOtherThanPost(): iterable
+    {
+        foreach (array_keys(self::ACTIONS) as $action) {
+            foreach (['GET', 'HEAD', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'] as $method) {
+                yield $action . ' ' . $method => [$action, $method];
+            }
+        }
+    }
+
+    /**
+     * The three actions change the order and its payment, so a link, a prefetch or a request
+     * from another site must not reach them.
+     *
+     * @dataProvider actionsWithAMethodOtherThanPost
+     */
+    public function testAMethodOtherThanPostIsRefusedByTheRouter(string $action, string $method): void
+    {
+        try {
+            $this->matcher($method)->match($this->path($action));
+            self::fail(sprintf('A %s request matched the "%s" route.', $method, self::ACTIONS[$action][0]));
+        } catch (MethodNotAllowedException $exception) {
+            self::assertSame(['POST'], $exception->getAllowedMethods());
+        }
+    }
+
+    /**
+     * @dataProvider actions
+     */
+    public function testAPostMatchesTheRoute(string $action): void
+    {
+        $parameters = $this->matcher('POST')->match($this->path($action));
+
+        self::assertSame(self::ACTIONS[$action][0], $parameters['_route']);
+        self::assertSame(self::ORDER_TOKEN, $parameters['tokenValue']);
+        self::assertStringEndsWith('::' . self::ACTIONS[$action][1], (string) $parameters['_controller']);
+    }
+
+    /**
+     * Goes through the router listener of the kernel with the router of tests/TestApplication: this
+     * is where a request is answered 405, before the firewall and the controller run.
+     *
+     * @dataProvider actionsWithAMethodOtherThanPost
+     */
+    public function testAMethodOtherThanPostIsAnswered405WithPostAsTheOnlyAllowedMethod(
+        string $action,
+        string $method,
+    ): void {
+        $kernel = self::bootKernel();
+        $router = self::getContainer()->get('router');
+        self::assertInstanceOf(RouterInterface::class, $router);
+        $request = Request::create($this->path($action), $method);
+
+        try {
+            (new RouterListener($router, new RequestStack()))->onKernelRequest(
+                new RequestEvent($kernel, $request, HttpKernelInterface::MAIN_REQUEST),
+            );
+            self::fail(sprintf('A %s request reached the "%s" route.', $method, self::ACTIONS[$action][0]));
+        } catch (HttpException $exception) {
+            self::assertSame(Response::HTTP_METHOD_NOT_ALLOWED, $exception->getStatusCode());
+            self::assertSame(['Allow' => 'POST'], $exception->getHeaders());
+        }
     }
 
     /**
@@ -846,6 +919,18 @@ final class OrderControllerApplePayTest extends KernelTestCase
         $request->setSession(new Session(new MockArraySessionStorage()));
 
         return $request;
+    }
+
+    private function path(string $action): string
+    {
+        return str_replace('{tokenValue}', self::ORDER_TOKEN, $this->route($action)->getPath());
+    }
+
+    private function matcher(string $method): UrlMatcher
+    {
+        self::assertNotNull(self::$routes);
+
+        return new UrlMatcher(self::$routes, new RequestContext(method: $method));
     }
 
     private function route(string $action): \Symfony\Component\Routing\Route

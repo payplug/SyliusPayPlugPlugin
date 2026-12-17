@@ -170,7 +170,7 @@ For anyone extending the plugin:
 # Apple Pay routes (PRE-3958)
 
 The three Apple Pay routes now identify the order by its token (`tokenValue`) instead of its id, as
-the Sylius order page does. Their names and HTTP methods are unchanged:
+the Sylius order page does. Their names are unchanged (for their HTTP method, see the next section):
 
 | Route | Before | Now |
 | --- | --- | --- |
@@ -195,6 +195,35 @@ What to do on upgrade:
 The three routes also refuse an order that is already paid, with their usual JSON failure
 (`success: false`, 200 for `prepare` and `cancel`, 400 for `complete`), whose `data.returnUrl` is the
 order page. A failed `complete` no longer returns the exception message in `data.message`.
+
+# Apple Pay routes: POST only (PRE-3980)
+
+The three Apple Pay routes change the order and its payment, so they now accept POST only. A request
+with any other method (GET, HEAD, PUT, PATCH, DELETE, OPTIONS) is answered `405 Method Not Allowed`
+with an `Allow: POST` header by the router, before the controller runs, and changes nothing:
+
+| Route | Before | Now |
+| --- | --- | --- |
+| `payplug_shop_checkout_apple_prepare` | `GET`, `POST` | `POST` |
+| `payplug_shop_checkout_apple_confirm` | `GET`, `POST` | `POST` |
+| `payplug_shop_checkout_apple_cancel` | `GET`, `POST` | `POST` |
+
+The plugin's `apple-pay` Stimulus controller, used by
+`@PayPlugSyliusPayPlugPlugin/shop/select_payment/_apple_pay.html.twig`, already calls the three
+routes with POST: a checkout using them needs no change.
+
+What to do on upgrade:
+
+- **If your theme JS or a script calls these routes with GET**, call them with POST on the same URL,
+  as the plugin's Stimulus controller does. `complete` requires the Apple Pay payment token in the
+  JSON body `{"token": <Apple Pay payment token>}`, which the plugin's script sends with
+  `Content-Type: application/json`. The script also sends the header
+  `X-Requested-With: XMLHttpRequest`, which the routes do not require.
+- A monitor must not call these routes: they change the order and its payment.
+
+Limiting the routes to POST is not a CSRF protection: whoever holds the order token can still send
+them a POST, from a form on another site as well. A CSRF token bound to the order, as on the
+Integrated Payment initialisation route (see the next section), is planned for a later version.
 
 # Integrated Payment initialisation route (PRE-3978)
 
