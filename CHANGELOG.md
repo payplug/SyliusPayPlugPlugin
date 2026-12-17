@@ -61,6 +61,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   called, a `null` URL is handled as not sent, and an allowed URL that cannot match any front URL
   fails the container compilation. The Apple Pay routes accept the same URLs for their `returnUrl`:
   `return_url` on success or failure, `cancel_url` on cancel (see [UPGRADE.md](UPGRADE.md))
+- Payment request response for a Hosted Fields or saved card payment without 3-D Secure redirect:
+  next to the unchanged `status`, `responseData` carries the payment `outcome` (`paid`, `authorized`,
+  `three_ds_pending` or `failed`) and the PayPlug `exec_code`, so a headless front knows whether the
+  payment was accepted without reading the order again. `failed` means the payment was not accepted
+  (any `exec_code` other than `0000` or `0001`) and also carries `decline` (`reason`,
+  `retry_advice`, each `null` when PayPlug does not send it). `reason` is only filled for a `4xxx`
+  `exec_code`, a refusal by the card issuer: it is diagnostic text from PayPlug, not a message to
+  show the shopper as is, so the front picks its own wording from `exec_code` and `retry_advice`.
+  The payment request itself stays `completed`; a `completed` payment request whose `responseData`
+  carries only `status` (no readable `exec_code`) has an unknown result: read the order again. When
+  the payment cannot be created, the payment request is `failed` and `responseData` carries `error`
+  instead. A 3-D Secure response carries `redirect_html` or `redirect_url`, not `outcome`;
+  `three_ds_pending` (`exec_code` `0001` without a redirect) is a defensive case only, as PayPlug
+  sends `0001` with a redirect and it has not been seen end to end. After a refusal or an abandon
+  the order gets a new payment: use the order's last payment for the next payment request
 
 > [!IMPORTANT]
 > Merchants will need to contact support to switch to the new authentication method.
