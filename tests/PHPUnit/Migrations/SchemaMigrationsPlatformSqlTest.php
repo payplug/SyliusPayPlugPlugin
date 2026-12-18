@@ -7,17 +7,20 @@ namespace Tests\PayPlug\SyliusPayPlugPlugin\PHPUnit\Migrations;
 use Doctrine\DBAL\Platforms\AbstractMySQLPlatform;
 use Doctrine\DBAL\Platforms\AbstractPlatform;
 use Doctrine\DBAL\Platforms\PostgreSQLPlatform;
+use Doctrine\DBAL\Schema\Schema;
 use Doctrine\Migrations\AbstractMigration;
 use PayPlug\SyliusPayPlugPlugin\Migrations\Version20210410143918;
 use PayPlug\SyliusPayPlugPlugin\Migrations\Version20210823123914;
 use PayPlug\SyliusPayPlugPlugin\Migrations\Version20260810120000;
 use PayPlug\SyliusPayPlugPlugin\Migrations\Version20261209120000;
+use PayPlug\SyliusPayPlugPlugin\Migrations\Version20261217120000;
 use PHPUnit\Framework\TestCase;
 
 require_once \dirname(__DIR__, 3) . '/migrations/Version20210410143918.php';
 require_once \dirname(__DIR__, 3) . '/migrations/Version20210823123914.php';
 require_once \dirname(__DIR__, 3) . '/migrations/Version20260810120000.php';
 require_once \dirname(__DIR__, 3) . '/migrations/Version20261209120000.php';
+require_once \dirname(__DIR__, 3) . '/migrations/Version20261217120000.php';
 
 final class SchemaMigrationsPlatformSqlTest extends TestCase
 {
@@ -32,6 +35,9 @@ final class SchemaMigrationsPlatformSqlTest extends TestCase
 
     /** Tables whose historical CREATE TABLE fixed the charset, collation and engine. */
     private const TABLES_WITH_MYSQL_OPTIONS = ['payplug_refund_history', 'payplug_cards', 'payplug_upc_operation'];
+
+    /** Tables whose mapped id uses a sequence, without a column default on PostgreSQL. */
+    private const TABLES_WITH_SEQUENCE_ID = ['payplug_cards', 'payplug_upc_operation', 'payplug_refund_history'];
 
     /**
      * @return iterable<string, array{class-string<AbstractMigration>, AbstractPlatform}>
@@ -133,6 +139,56 @@ final class SchemaMigrationsPlatformSqlTest extends TestCase
             self::assertStringNotContainsString('DROP FOREIGN KEY', $sql);
             self::assertStringNotContainsString(' ON ' . self::TABLES[$class], $sql);
         }
+    }
+
+    public function testUp_onPostgreSql_dropsTheIdDefaultOfTheSequenceTablesThatStillHaveOne(): void
+    {
+        $migration = $this->migrationOn(Version20261217120000::class, new PostgreSQLPlatform());
+
+        $migration->up(new Schema());
+
+        $statements = $this->plannedSql($migration);
+        self::assertCount(\count(self::TABLES_WITH_SEQUENCE_ID), $statements);
+        foreach (self::TABLES_WITH_SEQUENCE_ID as $index => $table) {
+            self::assertStringContainsString("table_name = '" . $table . "'", $statements[$index]);
+            self::assertStringContainsString("column_name = 'id'", $statements[$index]);
+            self::assertStringContainsString('column_default IS NOT NULL', $statements[$index]);
+            self::assertStringContainsString("is_identity = 'NO'", $statements[$index]);
+            self::assertStringContainsString('ALTER TABLE ' . $table . ' ALTER id DROP DEFAULT', $statements[$index]);
+        }
+        self::assertStringNotContainsString('payplug_payment_reference', \implode("\n", $statements));
+    }
+
+    /**
+     * The sequence name is read from the column, after the column is known to exist:
+     * pg_get_serial_sequence() raises an error on a missing table.
+     */
+    public function testDown_onPostgreSql_restoresTheDefaultFromTheSequenceTheColumnOwns(): void
+    {
+        $migration = $this->migrationOn(Version20261217120000::class, new PostgreSQLPlatform());
+
+        $migration->down(new Schema());
+
+        $statements = $this->plannedSql($migration);
+        self::assertCount(\count(self::TABLES_WITH_SEQUENCE_ID), $statements);
+        foreach (self::TABLES_WITH_SEQUENCE_ID as $index => $table) {
+            $sql = $statements[$index];
+            self::assertStringContainsString("table_name = '" . $table . "'", $sql);
+            self::assertStringContainsString('column_default IS NULL', $sql);
+            self::assertStringContainsString("is_identity = 'NO'", $sql);
+            self::assertStringContainsString("seq := pg_get_serial_sequence('" . $table . "', 'id');", $sql);
+            self::assertStringContainsString('IF seq IS NOT NULL THEN', $sql);
+            self::assertStringContainsString(
+                "EXECUTE format('ALTER TABLE %I ALTER id SET DEFAULT nextval(%L)', '" . $table . "', seq);",
+                $sql,
+            );
+            self::assertStringNotContainsString($table . '_id_seq', $sql);
+            self::assertLessThan(
+                (int) \strpos($sql, 'pg_get_serial_sequence'),
+                (int) \strpos($sql, 'information_schema.columns'),
+            );
+        }
+        self::assertStringNotContainsString('payplug_payment_reference', \implode("\n", $statements));
     }
 
     /**

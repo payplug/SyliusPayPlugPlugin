@@ -173,8 +173,9 @@ jobs:
     #    from the Doctrine mapping (`doctrine:schema:update`, since
     #    `doctrine:schema:create` tries to create the existing `public`
     #    schema), and once from the migrations in a leg that runs the full
-    #    PHPUnit suite. The tests need neither fixtures nor built assets, so
-    #    only the Composer dependencies are installed.
+    #    PHPUnit suite. Each leg validates the schema against the mapping.
+    #    The tests need neither fixtures nor built assets, so only the
+    #    Composer dependencies are installed.
     #    Target: Sylius 2.1 / Symfony 7.4 / PHP 8.2.
     # -----------------------------------------------------------------------
     database:
@@ -195,7 +196,7 @@ jobs:
                         ready-command: 'mysql -h 127.0.0.1 -u root -e "SELECT 1"'
                         url: 'mysql://root@127.0.0.1:3306/test_application_test?serverVersion=mariadb-10.4.11'
                         schema-command: 'doctrine:migration:migrate'
-                        validate-schema: false
+                        validate-schema: true
                         test-command: 'composer phpunit:database'
                     -
                         name: 'MySQL 8.0'
@@ -205,7 +206,7 @@ jobs:
                         ready-command: 'mysql -h 127.0.0.1 -u root -e "SELECT 1"'
                         url: 'mysql://root@127.0.0.1:3306/test_application_test?serverVersion=8.0'
                         schema-command: 'doctrine:migration:migrate'
-                        validate-schema: false
+                        validate-schema: true
                         test-command: 'composer phpunit:database'
                     -
                         name: 'PostgreSQL 16'
@@ -215,9 +216,8 @@ jobs:
                         ready-command: 'pg_isready -h 127.0.0.1 -U postgres'
                         url: 'postgresql://postgres:app@127.0.0.1:5432/test_application_test?serverVersion=16&charset=utf8'
                         schema-command: 'doctrine:schema:update --force'
-                        validate-schema: false
+                        validate-schema: true
                         test-command: 'composer phpunit:database'
-                    # TODO(PRE-3988): enable validate-schema once the PostgreSQL id-default drift of the plugin tables is fixed.
                     -
                         name: 'PostgreSQL 16 - migrations, full suite'
                         image: 'postgres:16'
@@ -226,7 +226,7 @@ jobs:
                         ready-command: 'pg_isready -h 127.0.0.1 -U postgres'
                         url: 'postgresql://postgres:app@127.0.0.1:5432/test_application_test?serverVersion=16&charset=utf8'
                         schema-command: 'doctrine:migration:migrate'
-                        validate-schema: false
+                        validate-schema: true
                         test-command: 'composer phpunit:all'
         env:
             APP_ENV: test
