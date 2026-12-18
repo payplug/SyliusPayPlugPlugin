@@ -491,6 +491,182 @@ The three routes also refuse an order that is already paid, with their usual JSO
 order page, or the front `return_url` with `payplug_status=failed` when one is given. A failed
 `complete` no longer returns the exception message in `data.message`.
 
+# Card payments on the Shop API (PRE-3959)
+
+A decoupled front can pay with Hosted Fields or with Integrated Payment through the Shop API alone,
+without the Twig checkout. Both use the Sylius payment requests, once the checkout of the order is
+completed:
+
+1. `GET /api/v2/shop/orders/{tokenValue}/payments/{paymentId}/configuration` returns the display mode
+   (`hostedFieldsMode`) and the URL of the SDK to load (`sdkUrl`).
+2. `POST /api/v2/shop/orders/{tokenValue}/payment-requests` creates the payment.
+
+The amount and the currency always come from the order. An order the caller cannot access answers
+`404`, whatever the payload.
+
+**The SDK must belong to the same environment as the API.** A production SDK used with a test API
+produces tokens the API does not know (`HFTOKEN not found`). QA and staging setups set
+`PAYPLUG_HOSTED_FIELDS_SDK_URL`, or `PAYPLUG_INTEGRATED_PAYMENT_SDK_URL` and
+`PAYPLUG_INTEGRATED_PAYMENT_DOMAIN`, to the values of their environment.
+
+## Hosted Fields
+
+The front creates the card token with the SDK, then sends it in the payload of a `capture` request:
+
+```json
+{
+    "paymentId": 42,
+    "paymentMethodCode": "payplug",
+    "action": "capture",
+    "payload": {
+        "hostedfields_token": "<token returned by the SDK>",
+        "hostedfields_selected_brand": "visa",
+        "hostedfields_card_holder_name": "Jane Doe"
+    }
+}
+```
+
+| Key | Type | Required | Meaning |
+| --- | --- | --- | --- |
+| `hostedfields_token` | string | yes | the card token returned by the SDK |
+| `hostedfields_card_holder_name` | string | yes | 5 to 45 characters, without control characters |
+| `hostedfields_selected_brand` | string | no | `CB`, `VISA` or `MASTERCARD`, in any case; `unknown` and an empty value are accepted, and no brand is then sent to PayPlug |
+| `hostedfields_save_card` | boolean, `"true"` or `"false"` | no | save the card for the next payments |
+| `hostedfields_last4` | string | no | last digits, stored with a saved card |
+| `hostedfields_exp_month`, `hostedfields_exp_year` | integer or digits | no | expiry, stored with a saved card |
+| `hostedfields_country` | string | no | issuing country, stored with a saved card |
+
+`return_url` and `cancel_url` can be sent in the same payload (see
+[Front return and cancel URLs](#front-return-and-cancel-urls-pre-3955)); any other key is refused, as in
+the rest of the payload contract.
+
+**Card fields are refused with another payment choice**: `payplug_card_choice` or `integrated_payment` in
+the same payload answers `422` on that key (`payload.payplug_card_choice` or `payload.integrated_payment`).
+
+**Send the card fields in this `POST` only.** It removes them from the payload before the payment request
+is stored, so they are neither in the payment request nor in its answer.
+`PUT /api/v2/shop/payment-requests/{hash}` refuses them with `422` (`payload.unknown_key`).
+
+The card fields are kept in the payment details, which `GET .../payments/{paymentId}` returns to whoever
+can access the order. The token is removed from them when the capture ends, whether PayPlug accepts or
+refuses the payment. It stays there until then, and also when the capture stops on an unexpected error
+(a `500`, or a message Messenger has to retry), until another token is sent. With Doctrine's SQL logging
+(`doctrine.dbal.logging`, on by default in debug mode), the query that stores the token is written to the
+debug log: keep this logging off in production.
+
+**Refused card fields** answer `422` with a violation naming the field (`payload.hostedfields_token`
+for example), and nothing is written: neither the order, the payment nor a payment request. This is
+the case of an empty token, a field that is unknown, of a wrong type or invalid, an `action` other
+than `capture` (a request without an `action` is a `capture`), a payment method that is not the one
+of the order or that does not use Hosted Fields, and a payment that is already paid or has an attempt
+in progress.
+
+**Answer**: `201`, and the payment request says what to do next.
+
+| `state` | `responseData` | What the front does |
+| --- | --- | --- |
+| `completed` | `redirect_html` | display the 3-D Secure page (see below) |
+| `completed` | `status` | read the payment state with `GET /api/v2/shop/orders/{tokenValue}` |
+| `failed` | `error` | create another token and send another request; a token is used only once |
+
+When the shopper is back from 3-D Secure, a payment request with the `status` action updates the
+payment if PayPlug's notification has not been received yet.
+
+If the `payment_request` Messenger transport is asynchronous, the answer comes before the capture: the
+front polls `GET /api/v2/shop/payment-requests/{hash}`, and the token stays in the payment details until
+the worker handled the request.
+
+### Displaying `redirect_html` safely
+
+`redirect_html` is a whole HTML page with a form that submits itself to the bank. Inserted in a page of
+the front (`innerHTML`, `dangerouslySetInnerHTML`, `document.write`), its scripts run with the origin,
+the cookies and the storage of the front. Treat it as an opaque document, never parse or rewrite it, and
+validate one of these two ways on your front:
+
+- preferred: navigate to a page of the front that contains nothing but this document, served with a
+  restrictive Content Security Policy;
+- or an `iframe` with the document in `srcdoc` and
+  `sandbox="allow-forms allow-scripts allow-top-navigation"`, **without** `allow-same-origin`.
+
+## Integrated Payment
+
+1. Create the payment, with the `integrated_payment` marker:
+
+   ```json
+   {
+       "paymentId": 42,
+       "paymentMethodCode": "payplug",
+       "action": "capture",
+       "payload": {"integrated_payment": true}
+   }
+   ```
+
+   The payment request answers `responseData: {"payment_id": "pay_...", "is_live": true}`. Without the
+   marker, the payment is created for the PayPlug page as before. The marker is refused with `422`
+   (`payload.invalid_value`) when its value is not `true`, or when the payment method does not use the
+   Integrated Payment display mode. Updating a payment request (`PUT`) checks the marker the same way.
+2. Pay this `payment_id` with the Integrated Payment library.
+3. When the library reports the payment as completed, and not before, send a payment request with the
+   `status` action: the plugin reads the PayPlug payment it created and updates the order. A `status`
+   request sent before the shopper paid marks the payment as failed.
+
+A `payment_id`, an amount or a currency sent in the payload is refused with `422` (`payload.unknown_key`):
+they always come from the server.
+
+Sending the first request again returns the same `payment_id`, with `"retry": true`, as long as this
+PayPlug payment is unpaid, has not failed and has the amount and currency of the order. Otherwise the
+plugin aborts it, then creates another PayPlug payment: use the new `payment_id`. It also creates
+another one when PayPlug does not know the previous one (created with another account or mode, or
+deleted). The payment request is `failed` with one of these `error` values when no payment can be
+created:
+
+| `error` | Meaning | What the front does |
+| --- | --- | --- |
+| `payment_already_paid` | PayPlug reports the payment as paid or authorized | send a `status` request, do not pay again |
+| `payment_not_payable` | the payment is completed, authorized, failed or cancelled in the shop | read the order again: after a failure it has a new payment |
+| `payment_creation_failed` | PayPlug refused the payment, or cannot be reached to create it or to read the previous one (see the `payplug` log channel) | try again later |
+
+## Concurrent requests
+
+Requests that pay the same payment with Hosted Fields or Integrated Payment are handled one after the
+other: each one locks the row of the order, then the row of the payment (`SELECT ... FOR UPDATE`), like the
+`status` and `notify` requests, until its transaction ends, PayPlug call included, so that a payment is
+created only once. A request that waits longer than the lock timeout
+of the database fails with an error and creates nothing. The PayPlug SDK used by Integrated Payment and
+the `status` requests sets no timeout on its calls: the rows stay locked for as long as PayPlug does not
+answer, unless the PHP process is stopped first. The lock needs the `doctrine_transaction`
+middleware that Sylius configures on `sylius.command_bus` and `sylius.payment_request.command_bus`: without
+it, these requests fail before calling PayPlug.
+
+## Behaviour changes
+
+- The logs of the Unified API calls no longer contain the card token nor the access token.
+- `hosted_fields_token` is removed from the payment details when the capture ends, accepted or refused, for
+  the Twig checkout too.
+- A card brand other than CB, VISA and MASTERCARD is no longer sent to PayPlug.
+- For every gateway that uses the `status` and `notify` payment requests, both now lock the rows of the order
+  and of the payment until their transaction ends; for `status`, this includes the call to PayPlug, on
+  which the SDK sets no timeout.
+- A notification of a PayPlug payment that another one replaced no longer changes the order payment, unless
+  the replaced payment was paid or authorized while the order payment is still new or processing: the order
+  payment then refers to it again (`payment_id` in its details) and the notification is applied. A paid or authorized
+  replaced payment logs an error with the order number and both PayPlug ids.
+- A database deadlock or lock timeout while handling a notification now answers PayPlug with an error
+  instead of a success.
+
+For anyone extending the plugin:
+
+| Added / changed | Notes |
+| --- | --- |
+| `Command\Handler\AddPaymentRequestHandlerDecorator` | decorates `sylius_api.command_handler.payment.add_payment_request`, which Sylius marks as experimental; not registered without the `SyliusApiBundle` |
+| `Command\CaptureIntegratedPaymentRequest` and its handler | chosen by `CapturePaymentRequestCommandProvider` for the `integrated_payment` marker |
+| `PaymentProcessing\HostedFieldsCaptureDataFactory`, `PaymentProcessing\HostedFieldsPayloadReader`, `PaymentProcessing\HostedFieldsFormFields` | reading and validation of the card fields, shared by the Twig checkout and the Shop API |
+| `PaymentProcessing\HostedFieldsCaptureData::__construct()` | new optional last argument `bool $unknownBrandAllowed = false` |
+| `EventSubscriber\PostPaymentSelectEventSubscriber::__construct()` | now also takes a `HostedFieldsCaptureDataFactory` |
+| `Command\Handler\CaptureHostedPaymentRequestHandler::__construct()` | takes a `Resolver\LockedPaymentRequestResolver` instead of the Sylius payment request provider |
+| `Command\Handler\NotifyPaymentRequestHandler::__construct()` | now also takes a `Handler\SupersededPaymentNotificationGuard` |
+| `Command\Handler\StatusPaymentRequestHandler::__construct()` | now also takes a `PaymentProcessing\OrderPaymentLocker` |
+
 # Upgrading from 1.0.0
 
 1. Skip the faulty migration

@@ -8,6 +8,7 @@ use PayPlug\SyliusPayPlugPlugin\Checker\SavedCardAccessChecker;
 use PayPlug\SyliusPayPlugPlugin\Exception\InvalidPaymentRequestPayloadException;
 use PayPlug\SyliusPayPlugPlugin\Gateway\OneyGatewayFactory;
 use PayPlug\SyliusPayPlugPlugin\Gateway\PayPlugGatewayFactory;
+use PayPlug\SyliusPayPlugPlugin\PaymentProcessing\HostedFieldsPayloadReader;
 use PayPlug\SyliusPayPlugPlugin\PaymentRequest\CheckoutSessionReader;
 use PayPlug\SyliusPayPlugPlugin\PaymentRequest\PaymentRequestPayload;
 use PayPlug\SyliusPayPlugPlugin\PaymentRequest\PaymentRequestPayloadReader;
@@ -37,6 +38,7 @@ final class ValidPaymentRequestPayloadValidator extends ConstraintValidator
         private PaymentRequestPayloadReader $payloadReader,
         private SavedCardAccessChecker $savedCardAccessChecker,
         private CheckoutSessionReader $checkoutSession,
+        private HostedFieldsPayloadReader $hostedFieldsPayloadReader,
         private ?UserContextInterface $userContext = null,
     ) {
     }
@@ -71,13 +73,20 @@ final class ValidPaymentRequestPayloadValidator extends ConstraintValidator
     }
 
     /**
+     * The card fields of a new payment request are left to its handler, which checks them once the
+     * caller's access to the order is known, and removes them before the payload is stored.
+     *
      * @return array{0: PaymentMethodInterface|null, 1: string|null, 2: mixed}
      */
     private function fromAddPaymentRequest(AddPaymentRequest $command): array
     {
         $method = $this->paymentMethodRepository->findOneBy(['code' => $command->paymentMethodCode]);
+        $payload = $command->payload;
+        if ($this->hostedFieldsPayloadReader->hasCardFields($payload)) {
+            $payload = $this->hostedFieldsPayloadReader->withoutCardFields($payload);
+        }
 
-        return [$method instanceof PaymentMethodInterface ? $method : null, $command->action, $command->payload];
+        return [$method instanceof PaymentMethodInterface ? $method : null, $command->action, $payload];
     }
 
     /**
@@ -107,6 +116,7 @@ final class ValidPaymentRequestPayloadValidator extends ConstraintValidator
         ?string $factoryName,
     ): void {
         $this->payloadReader->assertOneyChoiceOffered($payload, $method->getGatewayConfig());
+        $this->payloadReader->assertIntegratedPaymentOffered($payload, $method->getGatewayConfig());
 
         $cardId = $payload->payplugCardChoice;
         if (null !== $cardId && PayPlugGatewayFactory::CARD_CHOICE_OTHER !== $cardId) {
