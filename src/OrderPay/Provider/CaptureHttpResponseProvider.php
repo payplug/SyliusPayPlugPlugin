@@ -5,10 +5,10 @@ declare(strict_types=1);
 namespace PayPlug\SyliusPayPlugPlugin\OrderPay\Provider;
 
 use Sylius\Bundle\PaymentBundle\Provider\HttpResponseProviderInterface;
-use Sylius\Bundle\ResourceBundle\Controller\RequestConfiguration;
 use Sylius\Component\Payment\Model\PaymentRequestInterface;
 use Symfony\Component\DependencyInjection\Attribute\AutoconfigureTag;
 use Symfony\Component\HttpFoundation\RedirectResponse;
+use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\Response;
 
 #[AutoconfigureTag(
@@ -41,7 +41,7 @@ use Symfony\Component\HttpFoundation\Response;
 )]
 class CaptureHttpResponseProvider implements HttpResponseProviderInterface
 {
-    public function supports(RequestConfiguration $requestConfiguration, PaymentRequestInterface $paymentRequest): bool
+    public function supports(Request $request, PaymentRequestInterface $paymentRequest): bool
     {
         if ($paymentRequest->getAction() !== PaymentRequestInterface::ACTION_CAPTURE) {
             return false;
@@ -53,7 +53,7 @@ class CaptureHttpResponseProvider implements HttpResponseProviderInterface
     }
 
     public function getResponse(
-        RequestConfiguration $requestConfiguration,
+        Request $request,
         PaymentRequestInterface $paymentRequest,
     ): Response {
         // This is called after the capture payment request has been handled
