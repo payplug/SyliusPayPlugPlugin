@@ -9,6 +9,7 @@ use PayPlug\SyliusPayPlugPlugin\ApiClient\PayPlugApiClientFactoryInterface;
 use PayPlug\SyliusPayPlugPlugin\ApiClient\PayPlugApiClientInterface;
 use PayPlug\SyliusPayPlugPlugin\Command\StatusPaymentRequest;
 use PayPlug\SyliusPayPlugPlugin\Handler\PaymentNotificationHandler;
+use PayPlug\SyliusPayPlugPlugin\PaymentProcessing\OrderPaymentLocker;
 use PayPlug\SyliusPayPlugPlugin\PaymentProcessing\PaymentTransitionApplier;
 use Psr\Log\LoggerInterface;
 use Sylius\Abstraction\StateMachine\StateMachineInterface;
@@ -28,6 +29,7 @@ final class StatusPaymentRequestHandler
         private PaymentNotificationHandler $paymentNotificationHandler,
         private PaymentTransitionApplier $paymentTransitionApplier,
         private LoggerInterface $logger,
+        private OrderPaymentLocker $paymentLocker,
     ) {}
 
     public function __invoke(StatusPaymentRequest $statusPaymentRequest): void
@@ -35,6 +37,7 @@ final class StatusPaymentRequestHandler
         $paymentRequest = $this->paymentRequestProvider->provide($statusPaymentRequest);
         /** @var PaymentInterface $payment */
         $payment = $paymentRequest->getPayment();
+        $this->paymentLocker->lock($payment);
         // The `status` query parameter of a return URL can be set by anyone opening it: a cancel is
         // only applied when PayPlug does not report the payment paid or authorized, and every
         // other outcome is read from PayPlug.
@@ -55,8 +58,7 @@ final class StatusPaymentRequestHandler
         }
 
         $payplugPayment = $client->retrieve($payplugPaymentId);
-        $details = new \ArrayObject($payment->getDetails());
-        $this->paymentNotificationHandler->treat($payment, $payplugPayment, $details);
+        $details = $this->readPayplugOutcome($payment, $payplugPayment);
 
         $this->applyPayplugOutcome($paymentRequest, $payment, $payplugPayment, $details);
     }
@@ -66,8 +68,7 @@ final class StatusPaymentRequestHandler
         $payplugPaymentId = $payment->getDetails()['payment_id'] ?? null;
         if (\is_string($payplugPaymentId)) {
             $payplugPayment = $this->createClient($payment)->retrieve($payplugPaymentId);
-            $details = new \ArrayObject($payment->getDetails());
-            $this->paymentNotificationHandler->treat($payment, $payplugPayment, $details);
+            $details = $this->readPayplugOutcome($payment, $payplugPayment);
 
             if (\in_array($details['status'] ?? null, [PayPlugApiClientInterface::STATUS_CAPTURED, PayPlugApiClientInterface::STATUS_AUTHORIZED], true)) {
                 $this->applyPayplugOutcome($paymentRequest, $payment, $payplugPayment, $details);
@@ -87,6 +88,28 @@ final class StatusPaymentRequestHandler
         }
 
         $this->completePaymentRequest($paymentRequest);
+    }
+
+    /**
+     * treat() reads the payment again without a lock. On MySQL and MariaDB, that read can return the
+     * payment as it was before another request changed it, so what was read under the lock is put back
+     * for the decisions that follow.
+     *
+     * @return \ArrayObject<array-key, mixed>
+     */
+    private function readPayplugOutcome(PaymentInterface $payment, Payment $payplugPayment): \ArrayObject
+    {
+        /** @var string $lockedState */
+        $lockedState = $payment->getState();
+        $lockedDetails = $payment->getDetails();
+
+        $details = new \ArrayObject($lockedDetails);
+        $this->paymentNotificationHandler->treat($payment, $payplugPayment, $details);
+
+        $payment->setState($lockedState);
+        $payment->setDetails($lockedDetails);
+
+        return $details;
     }
 
     /**

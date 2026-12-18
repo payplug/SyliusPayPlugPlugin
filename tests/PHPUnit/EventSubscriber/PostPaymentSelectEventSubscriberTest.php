@@ -8,6 +8,7 @@ use Doctrine\ORM\EntityManagerInterface;
 use PayPlug\SyliusPayPlugPlugin\EventSubscriber\PostPaymentSelectEventSubscriber;
 use PayPlug\SyliusPayPlugPlugin\Gateway\PayPlugGatewayFactory;
 use PayPlug\SyliusPayPlugPlugin\PaymentProcessing\HostedFieldsCaptureData;
+use PayPlug\SyliusPayPlugPlugin\PaymentProcessing\HostedFieldsCaptureDataFactory;
 use PayPlug\SyliusPayPlugPlugin\PaymentProcessing\HostedFieldsCardDetails;
 use PayPlug\SyliusPayPlugPlugin\PaymentProcessing\HostedFieldsPaymentProcessorInterface;
 use PHPUnit\Framework\MockObject\MockObject;
@@ -57,6 +58,7 @@ final class PostPaymentSelectEventSubscriberTest extends TestCase
             $this->entityManager,
             $this->stateMachine,
             $this->hostedFieldsPaymentProcessor,
+            new HostedFieldsCaptureDataFactory(),
             $this->logger,
         );
     }

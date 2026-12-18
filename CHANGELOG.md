@@ -81,6 +81,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `three_ds_pending` (`exec_code` `0001` without a redirect) is a defensive case only, as PayPlug
   sends `0001` with a redirect and it has not been seen end to end. After a refusal or an abandon
   the order gets a new payment: use the order's last payment for the next payment request
+- **Hosted Fields on the Shop API**: the payload of a `capture` payment request accepts the card token
+  (`hostedfields_token`) and the other `hostedfields_*` card fields, checked with the same rules as the
+  Twig checkout. Invalid card fields, or a payment method that does not use Hosted Fields, answer a 422
+  without changing the order; the card fields are removed from the payload before the payment request is
+  stored, and a request carrying them without `action` is a capture; they cannot be sent with
+  `payplug_card_choice` or `integrated_payment` (see [UPGRADE.md](UPGRADE.md))
+- **Integrated Payment on the Shop API**: a `capture` payment request with `integrated_payment: true` in
+  its payload creates the PayPlug payment and returns its id, to pay with the Integrated Payment library
+  (the marker is refused with a 422 on a payment method that does not use Integrated Payment); the
+  `status` payment request then confirms it. Repeating the request returns the same PayPlug payment while
+  it can be paid for the amount and currency of the order, and otherwise aborts it before creating another
+  one; a stored PayPlug payment that no longer exists at PayPlug gets a new one (see
+  [UPGRADE.md](UPGRADE.md))
 
 > [!IMPORTANT]
 > Merchants will need to contact support to switch to the new authentication method.
@@ -146,6 +159,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   payment method fails the payment request, and the Integrated Payment initialisation answers 422
   with its `payload.*` code in `error`, after which the Integrated Payment form stops its loader
   instead of waiting forever
+- The Hosted Fields card token is removed from the payment details when the capture ends, accepted or
+  refused, and neither the card token nor the access token appears in the logs of the Unified API calls
+- Hosted Fields captures of the same payment are handled one after the other, under a lock on the order and
+  the payment, so that two simultaneous requests cannot charge it twice
+- The notification of a PayPlug payment replaced by another one on the same order no longer changes the
+  order, except when the replaced payment took money (paid or authorized) while the order payment is not
+  paid yet (new or processing): it is then applied again instead of ignored, and the order refers to it. A
+  replaced payment that took money logs an error with the order number and both PayPlug ids
 
 ### Removed
 - Drop Payum support
@@ -182,6 +203,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   on an overseas address (GP, MQ, RE, GF, YT, PM, BL, MF, NC, PF, WF), is no longer dropped from the
   billing and shipping details sent to PayPlug (Hosted Fields), and the overseas case is also fixed
   for the other payment methods; a local overseas number keeps its own territory
+- A Hosted Fields payment whose card brand is unknown is no longer refused by PayPlug: the brand is left
+  out of the payment
 - On return from PayPlug to the Sylius after-pay page, only a cancellation is taken from the return
   URL, and only when PayPlug does not report the payment paid or authorized: every other payment
   outcome (Bancontact, Wero, Scalapay, American Express, Oney, Apple Pay and the redirected card

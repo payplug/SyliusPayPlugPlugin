@@ -111,6 +111,15 @@ final class PayPlugGatewayFactory extends AbstractGatewayFactory
     }
 
     /**
+     * True only for a `payplug`-factory gateway config whose display mode is Integrated Payment.
+     */
+    public static function isIntegratedPaymentConfig(?GatewayConfigInterface $gatewayConfig): bool
+    {
+        return self::FACTORY_NAME === $gatewayConfig?->getFactoryName() &&
+            self::DISPLAY_MODE_INTEGRATED_PAYMENT === self::resolveDisplayMode($gatewayConfig->getConfig());
+    }
+
+    /**
      * True for a Hosted Fields config whose merchant opted into deferred capture: its payments are
      * then created as authorizations only (UPC capture=false), captured or cancelled later from the
      * admin order screen. The legacy SDK flow reads the same DEFERRED_CAPTURE flag on its own

@@ -90,6 +90,55 @@ final class PaymentRequestPayloadReaderTest extends TestCase
         yield 'any key on wero' => [['foo' => 'x'], 'payplug_wero', 'foo'];
         yield 'key smuggled toward the PayPlug body' => [['initiator' => 'MERCHANT'], 'payplug', 'initiator'];
         yield 'any key without factory' => [['payplug_card_choice' => '1'], 'offline', 'payplug_card_choice'];
+        yield 'integrated payment marker on oney' => [['integrated_payment' => true], 'payplug_oney', 'integrated_payment'];
+        yield 'card field on payplug' => [['hostedfields_token' => 'hf_1'], 'payplug', 'hostedfields_token'];
+    }
+
+    public function testTheIntegratedPaymentMarkerIsAcceptedOnThePayplugMethod(): void
+    {
+        self::assertEquals(
+            new PaymentRequestPayload(payplugCardChoice: '7', integratedPayment: true),
+            $this->reader->read(['integrated_payment' => true, 'payplug_card_choice' => '7', 'return_url' => 'https://front.example/return'], 'payplug'),
+        );
+    }
+
+    public function testTheIntegratedPaymentMarkerIsOnlyOfferedInTheIntegratedPaymentMode(): void
+    {
+        $gatewayConfig = new GatewayConfig();
+        $gatewayConfig->setFactoryName('payplug');
+        $gatewayConfig->setConfig(['integratedPayment' => true]);
+        $marker = new PaymentRequestPayload(integratedPayment: true);
+
+        $this->reader->assertIntegratedPaymentOffered($marker, $gatewayConfig);
+        $this->reader->assertIntegratedPaymentOffered(PaymentRequestPayload::empty(), null);
+
+        $gatewayConfig->setConfig(['hostedFields' => true]);
+
+        try {
+            $this->reader->assertIntegratedPaymentOffered($marker, $gatewayConfig);
+            self::fail('The marker was accepted.');
+        } catch (InvalidPaymentRequestPayloadException $exception) {
+            self::assertSame([['code' => 'payload.invalid_value', 'path' => 'payload.integrated_payment']], $exception->getViolations());
+        }
+    }
+
+    /**
+     * @dataProvider invalidIntegratedPaymentMarkers
+     */
+    public function testAnIntegratedPaymentMarkerOtherThanTrueIsRejected(mixed $value): void
+    {
+        $this->assertRejected(['integrated_payment' => $value], 'payplug', [['code' => 'payload.invalid_value', 'path' => 'payload.integrated_payment']]);
+    }
+
+    /**
+     * @return iterable<string, array{0: mixed}>
+     */
+    public static function invalidIntegratedPaymentMarkers(): iterable
+    {
+        yield 'false' => [false];
+        yield 'string' => ['true'];
+        yield 'integer' => [1];
+        yield 'null' => [null];
     }
 
     /**

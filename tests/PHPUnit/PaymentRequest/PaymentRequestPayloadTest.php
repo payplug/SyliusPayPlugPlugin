@@ -15,6 +15,7 @@ final class PaymentRequestPayloadTest extends TestCase
 
         self::assertNull($payload->oneyPaymentChoice);
         self::assertNull($payload->payplugCardChoice);
+        self::assertFalse($payload->integratedPayment);
         self::assertTrue($payload->isEmpty());
     }
 
@@ -22,5 +23,6 @@ final class PaymentRequestPayloadTest extends TestCase
     {
         self::assertFalse((new PaymentRequestPayload(payplugCardChoice: '7'))->isEmpty());
         self::assertFalse((new PaymentRequestPayload(oneyPaymentChoice: 'oney_x4_with_fees'))->isEmpty());
+        self::assertFalse((new PaymentRequestPayload(integratedPayment: true))->isEmpty());
     }
 }
