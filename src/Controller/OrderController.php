@@ -207,7 +207,9 @@ final class OrderController extends BaseOrderController
 
         $this->manager->flush();
 
-        $request->getSession()->set('sylius_order_id', $order->getId());
+        if ($frontUrls->isEmpty()) {
+            $request->getSession()->set('sylius_order_id', $order->getId());
+        }
 
         return new JsonResponse([
             'success' => true,
@@ -294,7 +296,9 @@ final class OrderController extends BaseOrderController
         }
         $this->manager->flush();
 
-        $request->getSession()->getFlashBag()->add('error', 'sylius.payment.cancelled');
+        if ($frontUrls->isEmpty()) {
+            $request->getSession()->getFlashBag()->add('error', 'sylius.payment.cancelled');
+        }
 
         return new JsonResponse([
             'success' => true,
@@ -385,7 +389,9 @@ final class OrderController extends BaseOrderController
      */
     private function failureData(Request $request, FrontReturnUrls $frontUrls, OrderInterface $order): array
     {
-        $request->getSession()->getFlashBag()->add('error', 'sylius.payment.cancelled');
+        if ($frontUrls->isEmpty()) {
+            $request->getSession()->getFlashBag()->add('error', 'sylius.payment.cancelled');
+        }
 
         return [
             'returnUrl' => $this->failureReturnUrl($frontUrls, $order),
