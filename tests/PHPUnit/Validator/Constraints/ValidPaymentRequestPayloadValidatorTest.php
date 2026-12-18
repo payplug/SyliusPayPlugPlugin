@@ -7,6 +7,9 @@ namespace Tests\PayPlug\SyliusPayPlugPlugin\PHPUnit\Validator\Constraints;
 use PayPlug\SyliusPayPlugPlugin\Checker\PayplugFeatureChecker;
 use PayPlug\SyliusPayPlugPlugin\Checker\SavedCardAccessChecker;
 use PayPlug\SyliusPayPlugPlugin\Entity\Card;
+use PayPlug\SyliusPayPlugPlugin\Gateway\PayPlugGatewayFactory;
+use PayPlug\SyliusPayPlugPlugin\PaymentProcessing\HostedFieldsCaptureDataFactory;
+use PayPlug\SyliusPayPlugPlugin\PaymentProcessing\HostedFieldsPayloadReader;
 use PayPlug\SyliusPayPlugPlugin\PaymentRequest\CheckoutSessionReader;
 use PayPlug\SyliusPayPlugPlugin\PaymentRequest\PaymentRequestPayloadReader;
 use PayPlug\SyliusPayPlugPlugin\Validator\Constraints\ValidPaymentRequestPayload;
@@ -70,6 +73,7 @@ final class ValidPaymentRequestPayloadValidatorTest extends ConstraintValidatorT
             new PaymentRequestPayloadReader(),
             new SavedCardAccessChecker($this->payplugCardRepository, $this->featureChecker),
             new CheckoutSessionReader($this->requestStack),
+            new HostedFieldsPayloadReader(new HostedFieldsCaptureDataFactory()),
             $this->userContext,
         );
     }
@@ -358,6 +362,86 @@ final class ValidPaymentRequestPayloadValidatorTest extends ConstraintValidatorT
             ->assertRaised();
     }
 
+    /**
+     * The card fields of a new payment request are checked by the handler of the Shop API, once the
+     * caller's access to the order is known.
+     */
+    public function testTheCardFieldsOfANewPaymentRequestAreLeftToItsHandler(): void
+    {
+        $this->method('payplug');
+
+        $this->validator->validate($this->addPaymentRequest('payplug', [
+            'hostedfields_token' => 'hf_1',
+            'hostedfields_card_holder_name' => 'J',
+            'hostedfields_foo' => ['bar'],
+            'return_url' => 'https://front.example/return',
+        ]), new ValidPaymentRequestPayload());
+
+        $this->assertNoViolation();
+    }
+
+    public function testTheOtherKeysOfACardFieldsPayloadAreStillValidated(): void
+    {
+        $this->method('payplug');
+
+        $this->validator->validate($this->addPaymentRequest('payplug', ['hostedfields_token' => 'hf_1', 'foo' => 'bar']), new ValidPaymentRequestPayload());
+
+        $this->buildViolation('payplug_sylius_payplug_plugin.payload.unknown_key')
+            ->atPath('property.path.payload.foo')
+            ->setCode('payload.unknown_key')
+            ->assertRaised();
+    }
+
+    public function testCardFieldsAreUnknownInTheUpdateOfAPaymentRequest(): void
+    {
+        $method = $this->method('payplug');
+        $paymentRequest = $this->createMock(PaymentRequestInterface::class);
+        $paymentRequest->method('getMethod')->willReturn($method);
+        $paymentRequest->method('getAction')->willReturn('capture');
+        $this->paymentRequestRepository->method('find')->with('hash-1')->willReturn($paymentRequest);
+
+        $this->validator->validate(new UpdatePaymentRequest('hash-1', ['hostedfields_token' => 'hf_1']), new ValidPaymentRequestPayload());
+
+        $this->buildViolation('payplug_sylius_payplug_plugin.payload.unknown_key')
+            ->atPath('property.path.payload.hostedfields_token')
+            ->setCode('payload.unknown_key')
+            ->assertRaised();
+    }
+
+    public function testTheIntegratedPaymentMarkerIsValidInTheIntegratedPaymentMode(): void
+    {
+        $this->method('payplug', [PayPlugGatewayFactory::INTEGRATED_PAYMENT => true]);
+
+        $this->validator->validate($this->addPaymentRequest('payplug', ['integrated_payment' => true]), new ValidPaymentRequestPayload());
+
+        $this->assertNoViolation();
+    }
+
+    /**
+     * @dataProvider provideModesWithoutIntegratedPayment
+     *
+     * @param array<string, mixed> $config
+     */
+    public function testTheIntegratedPaymentMarkerIsRefusedInAnotherMode(array $config): void
+    {
+        $this->method('payplug', $config);
+
+        $this->validator->validate($this->addPaymentRequest('payplug', ['integrated_payment' => true]), new ValidPaymentRequestPayload());
+
+        $this->buildViolation('payplug_sylius_payplug_plugin.payload.invalid_value')
+            ->atPath('property.path.payload.integrated_payment')
+            ->setCode('payload.invalid_value')
+            ->assertRaised();
+    }
+
+    /** @return iterable<string, array{0: array<string, mixed>}> */
+    public static function provideModesWithoutIntegratedPayment(): iterable
+    {
+        yield 'redirected' => [[]];
+        yield 'Hosted Fields' => [[PayPlugGatewayFactory::HOSTED_FIELDS => true]];
+        yield 'Hosted Fields chosen over Integrated Payment' => [[PayPlugGatewayFactory::HOSTED_FIELDS => true, PayPlugGatewayFactory::INTEGRATED_PAYMENT => true]];
+    }
+
     private function createValidatorWithFeatureChecker(
         PayplugFeatureChecker $featureChecker,
     ): ValidPaymentRequestPayloadValidator {
@@ -367,6 +451,7 @@ final class ValidPaymentRequestPayloadValidatorTest extends ConstraintValidatorT
             new PaymentRequestPayloadReader(),
             new SavedCardAccessChecker($this->payplugCardRepository, $featureChecker),
             new CheckoutSessionReader($this->requestStack),
+            new HostedFieldsPayloadReader(new HostedFieldsCaptureDataFactory()),
             $this->userContext,
         );
     }

@@ -80,3 +80,14 @@ payplug_sylius_payplug_plugin:
         oney_choice_required: Scegli il pagamento rateale Oney.
         card_not_available: Questa carta salvata non può essere utilizzata per questo pagamento.
         card_requires_customer: Accedi per pagare con una carta salvata.
+    card_submission:
+        invalid_token: Il token della carta è assente o non valido.
+        invalid_brand: Questo circuito di carta non è accettato.
+        invalid_card_holder_name: Il nome del titolare della carta deve contenere tra 5 e 45 caratteri, senza caratteri di controllo.
+        invalid_field: Questo campo della carta è sconosciuto o ha un valore non valido.
+        action_not_capture: "I campi della carta sono accettati solo con l'azione \"capture\"."
+        hosted_fields_not_enabled: Questo metodo di pagamento non accetta un token di carta.
+        payment_method_mismatch: Il metodo di pagamento deve essere quello scelto per l'ordine.
+        payment_not_payable: Questo pagamento non può più essere effettuato.
+        payment_in_progress: Un tentativo di pagamento è già in corso per questo ordine.
+        payment_choice_conflict: "I campi della carta non possono essere inviati con un'altra scelta di pagamento."

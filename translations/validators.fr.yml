@@ -80,3 +80,14 @@ payplug_sylius_payplug_plugin:
         oney_choice_required: Choisissez le paiement en plusieurs fois Oney.
         card_not_available: Cette carte enregistrée ne peut pas être utilisée pour ce paiement.
         card_requires_customer: Connectez-vous pour payer avec une carte enregistrée.
+    card_submission:
+        invalid_token: Le jeton de carte est absent ou invalide.
+        invalid_brand: Cette marque de carte n'est pas acceptée.
+        invalid_card_holder_name: Le nom du titulaire de la carte doit contenir entre 5 et 45 caractères, sans caractère de contrôle.
+        invalid_field: Ce champ de carte est inconnu ou sa valeur est invalide.
+        action_not_capture: "Les champs de carte ne sont acceptés qu'avec l'action « capture »."
+        hosted_fields_not_enabled: Ce moyen de paiement n'accepte pas de jeton de carte.
+        payment_method_mismatch: Le moyen de paiement doit être celui choisi pour la commande.
+        payment_not_payable: Ce paiement ne peut plus être réglé.
+        payment_in_progress: Une tentative de paiement est déjà en cours pour cette commande.
+        payment_choice_conflict: Les champs de carte ne peuvent pas être envoyés avec un autre choix de paiement.

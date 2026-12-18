@@ -235,6 +235,10 @@ On the Shop API, the shopper's Oney installment plan and saved card are sent in 
 
 A decoupled front can send `return_url` and `cancel_url` in the payload of a Shop API payment request, so the shopper lands back on the front after paying or cancelling. The URLs each channel accepts are configured under `pay_plug_sylius_pay_plug.headless.allowed_return_urls`. You can check the configuration, the payload contract and what the front does on return in [UPGRADE.md](UPGRADE.md#front-return-and-cancel-urls-pre-3955).
 
+## Card payments on the Shop API
+
+A decoupled front can pay with Hosted Fields or Integrated Payment through the Shop API alone, without the Twig checkout. You can check the payloads, the errors and how to display the 3-D Secure page safely in [UPGRADE.md](UPGRADE.md#card-payments-on-the-shop-api-pre-3959).
+
 ## Doc
 - [Development](https://github.com/payplug/SyliusPayPlugPlugin/wiki/Development)
 - [Release Process](RELEASE.md)

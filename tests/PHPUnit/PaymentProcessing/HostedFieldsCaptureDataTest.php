@@ -11,6 +11,37 @@ use PHPUnit\Framework\TestCase;
 
 final class HostedFieldsCaptureDataTest extends TestCase
 {
+    /** @dataProvider provideUnknownBrands */
+    public function testConstruct_withUnknownBrandAllowed_keepsNoBrand(string $brand): void
+    {
+        self::assertSame('', $this->makeWithUnknownBrandAllowed($brand)->selectedBrand);
+    }
+
+    /** @return iterable<string, array{0: string}> */
+    public static function provideUnknownBrands(): iterable
+    {
+        yield 'empty' => [''];
+        yield 'upper case' => ['UNKNOWN'];
+        yield 'padded, mixed case' => [' Unknown '];
+    }
+
+    public function testConstruct_withUnknownBrandAllowed_stillNormalisesAKnownBrand(): void
+    {
+        self::assertSame('VISA', $this->makeWithUnknownBrandAllowed('visa')->selectedBrand);
+    }
+
+    public function testConstruct_withUnknownBrandAllowed_stillRefusesAnotherNetwork(): void
+    {
+        $this->expectException(InvalidHostedFieldsSubmissionException::class);
+
+        $this->makeWithUnknownBrandAllowed('AMEX');
+    }
+
+    private function makeWithUnknownBrandAllowed(string $brand): HostedFieldsCaptureData
+    {
+        return new HostedFieldsCaptureData('hf_token_abc', $brand, false, new HostedFieldsCardDetails('', null, null, ''), 'John Doe', true);
+    }
+
     public function testConstruct_withEmptyName_throws(): void
     {
         $this->expectException(InvalidHostedFieldsSubmissionException::class);

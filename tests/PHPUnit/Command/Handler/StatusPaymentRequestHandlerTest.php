@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Tests\PayPlug\SyliusPayPlugPlugin\PHPUnit\Command\Handler;
 
+use Doctrine\DBAL\LockMode;
+use Doctrine\ORM\EntityManagerInterface;
 use Payplug\Exception\ConnectionException;
 use Payplug\Resource\Payment as PayplugPayment;
 use PayPlug\SyliusPayPlugPlugin\ApiClient\PayPlugApiClientFactoryInterface;
@@ -11,12 +13,14 @@ use PayPlug\SyliusPayPlugPlugin\ApiClient\PayPlugApiClientInterface;
 use PayPlug\SyliusPayPlugPlugin\Command\Handler\StatusPaymentRequestHandler;
 use PayPlug\SyliusPayPlugPlugin\Command\StatusPaymentRequest;
 use PayPlug\SyliusPayPlugPlugin\Handler\PaymentNotificationHandler;
+use PayPlug\SyliusPayPlugPlugin\PaymentProcessing\OrderPaymentLocker;
 use PayPlug\SyliusPayPlugPlugin\PaymentProcessing\PaymentTransitionApplier;
 use PHPUnit\Framework\MockObject\MockObject;
 use PHPUnit\Framework\TestCase;
 use Psr\Log\LoggerInterface;
 use Sylius\Abstraction\StateMachine\StateMachineInterface;
 use Sylius\Bundle\PaymentBundle\Provider\PaymentRequestProviderInterface;
+use Sylius\Component\Core\Model\Order;
 use Sylius\Component\Core\Model\Payment;
 use Sylius\Component\Core\Model\PaymentMethod;
 use Sylius\Component\Payment\Model\PaymentInterface;
@@ -33,7 +37,11 @@ final class StatusPaymentRequestHandlerTest extends TestCase
 
     private StateMachineInterface&MockObject $stateMachine;
 
+    private EntityManagerInterface&MockObject $entityManager;
+
     private Payment $payment;
+
+    private PaymentRequest $paymentRequest;
 
     private StatusPaymentRequestHandler $handler;
 
@@ -41,16 +49,20 @@ final class StatusPaymentRequestHandlerTest extends TestCase
     {
         $this->payment = new Payment();
         $this->payment->setMethod(new PaymentMethod());
+        $this->payment->setOrder(new Order());
         $this->payment->setDetails(['payment_id' => 'pay_test_123', 'status' => PayPlugApiClientInterface::STATUS_CREATED]);
 
         $paymentRequestProvider = $this->createMock(PaymentRequestProviderInterface::class);
-        $paymentRequestProvider->method('provide')->willReturn(new PaymentRequest($this->payment, new PaymentMethod()));
+        $this->paymentRequest = new PaymentRequest($this->payment, new PaymentMethod());
+        $paymentRequestProvider->method('provide')->willReturn($this->paymentRequest);
         $this->client = $this->createMock(PayPlugApiClientInterface::class);
         $clientFactory = $this->createMock(PayPlugApiClientFactoryInterface::class);
         $clientFactory->method('createForPaymentMethod')->willReturn($this->client);
         $this->notificationHandler = $this->createMock(PaymentNotificationHandler::class);
         $this->transitionApplier = $this->createMock(PaymentTransitionApplier::class);
         $this->stateMachine = $this->createMock(StateMachineInterface::class);
+
+        $this->entityManager = $this->createMock(EntityManagerInterface::class);
 
         $this->handler = new StatusPaymentRequestHandler(
             $paymentRequestProvider,
@@ -59,6 +71,7 @@ final class StatusPaymentRequestHandlerTest extends TestCase
             $this->notificationHandler,
             $this->transitionApplier,
             $this->createMock(LoggerInterface::class),
+            new OrderPaymentLocker($this->entityManager),
         );
     }
 
@@ -189,6 +202,85 @@ final class StatusPaymentRequestHandlerTest extends TestCase
         $this->expectPaymentRequestCompleted();
 
         ($this->handler)(new StatusPaymentRequest('hash'));
+    }
+
+    public function testThePaymentIsLockedAndReadAgainBeforePayplugIsAsked(): void
+    {
+        $this->entityManager->expects(self::once())->method('refresh')->with($this->payment, LockMode::PESSIMISTIC_WRITE)
+            ->willReturnCallback(function (): void {
+                $this->payment->setDetails(['payment_id' => 'pay_new', 'status' => PayPlugApiClientInterface::STATUS_CREATED]);
+            });
+        $this->client->expects(self::once())->method('retrieve')->with('pay_new')
+            ->willReturn(PayplugPayment::fromAttributes(['id' => 'pay_new', 'is_paid' => true]));
+        $this->notificationHandlerSetsStatus(PayPlugApiClientInterface::STATUS_CAPTURED);
+
+        ($this->handler)(new StatusPaymentRequest('hash'));
+
+        self::assertSame('pay_new', $this->payment->getDetails()['payment_id']);
+    }
+
+    /**
+     * On MySQL and MariaDB, the plain read of treat() can bring back the payment as it was before another
+     * request completed it, although the lock showed it completed.
+     *
+     * @dataProvider provideStatusesAskedForACompletedPayment
+     */
+    public function testThePaymentReadUnderTheLockWinsOverALaterPlainRead(string $forcedStatus, bool $isPaid): void
+    {
+        $locked = ['payment_id' => 'pay_test_123', 'status' => PayPlugApiClientInterface::STATUS_CAPTURED, 'written_meanwhile' => true];
+        $this->entityManager->method('refresh')->willReturnCallback(function () use ($locked): void {
+            $this->payment->setState(PaymentInterface::STATE_COMPLETED);
+            $this->payment->setDetails($locked);
+        });
+        $this->client->method('retrieve')->willReturn(PayplugPayment::fromAttributes(['id' => 'pay_test_123', 'is_paid' => $isPaid]));
+        $this->notificationHandler->expects(self::once())->method('treat')->willReturnCallback(
+            static function (PaymentInterface $payment, PayplugPayment $payplugPayment, \ArrayObject $details) use ($isPaid): void {
+                $payment->setState(PaymentInterface::STATE_NEW);
+                $payment->setDetails(['payment_id' => 'pay_test_123', 'status' => PayPlugApiClientInterface::STATUS_CREATED]);
+                $details['status'] = $isPaid ? PayPlugApiClientInterface::STATUS_CAPTURED : PayPlugApiClientInterface::FAILED;
+            },
+        );
+        $this->transitionApplier->method('apply')->willReturnCallback(static function (PaymentInterface $payment): bool {
+            self::assertSame(PaymentInterface::STATE_COMPLETED, $payment->getState());
+
+            return false;
+        });
+        $this->expectPaymentRequestCompleted();
+
+        ($this->handler)(new StatusPaymentRequest('hash', $forcedStatus));
+
+        self::assertSame(PaymentInterface::STATE_COMPLETED, $this->payment->getState());
+        self::assertSame($locked, $this->payment->getDetails());
+    }
+
+    /** @return iterable<string, array{0: string, 1: bool}> */
+    public static function provideStatusesAskedForACompletedPayment(): iterable
+    {
+        yield 'status' => ['', true];
+        yield 'cancel, paid at PayPlug' => [PayPlugApiClientInterface::STATUS_CANCELED, true];
+        yield 'cancel, not paid at PayPlug' => [PayPlugApiClientInterface::STATUS_CANCELED, false];
+    }
+
+    /** The front pays the id the server stored: whatever the payload carries is not read. */
+    public function testAnIntegratedPaymentCreatedThroughTheApiIsConfirmedWithTheStoredPayplugPayment(): void
+    {
+        $this->payment->setDetails([
+            'payment_id' => 'pay_test_123',
+            'is_live' => false,
+            'status' => PayPlugApiClientInterface::STATUS_CREATED,
+            'factory_name' => 'payplug',
+            'integration' => PayPlugApiClientInterface::INTEGRATED_PAYMENT_INTEGRATION,
+        ]);
+        $this->paymentRequest->setPayload(['payment_id' => 'pay_of_someone_else', 'amount' => 1]);
+        $this->client->expects(self::once())->method('retrieve')->with('pay_test_123')
+            ->willReturn(PayplugPayment::fromAttributes(['id' => 'pay_test_123', 'is_paid' => true]));
+        $this->notificationHandlerSetsStatus(PayPlugApiClientInterface::STATUS_CAPTURED);
+        $this->expectTransitionAppliedWithStatus(PayPlugApiClientInterface::STATUS_CAPTURED);
+        $this->expectPaymentRequestCompleted();
+
+        ($this->handler)(new StatusPaymentRequest('hash'));
+
+        self::assertSame('pay_test_123', $this->payment->getDetails()['payment_id']);
     }
 
     private function notificationHandlerSetsStatus(string $status): void
