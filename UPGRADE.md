@@ -684,6 +684,35 @@ For anyone extending the plugin:
 | `Command\Handler\NotifyPaymentRequestHandler::__construct()` | now also takes a `Handler\SupersededPaymentNotificationGuard` |
 | `Command\Handler\StatusPaymentRequestHandler::__construct()` | now also takes a `PaymentProcessing\OrderPaymentLocker` |
 
+# Card saving (PRE-3894)
+
+A card is now saved with a conditional insert (`INSERT ... ON CONFLICT (external_id, is_live) DO
+NOTHING` on PostgreSQL and SQLite, `ON DUPLICATE KEY UPDATE id = id` on MySQL and MariaDB) instead of
+an ORM insert whose unique violation was caught afterwards. A concurrent save of the same card alias
+no longer aborts the surrounding transaction.
+
+The insert relies on the unique index `UNIQ_payplug_cards_external_id_is_live` on `external_id` and
+`is_live`. It is declared in the mapping of `Card` and created by the migration
+`Version20260901120000`, shipped in 2.3.0.
+
+What to do on upgrade:
+
+- **Make sure that index exists** before the upgrade reaches production: run
+  `bin/console doctrine:migrations:migrate`, or `bin/console doctrine:schema:update` if your schema
+  is managed from the Doctrine mapping.
+- Without the index, PostgreSQL rejects **every** card insert (`no unique or exclusion constraint
+  matching the ON CONFLICT specification`, SQLSTATE 42P10), including inside the payment-request
+  transaction. MySQL and MariaDB keep inserting, but duplicates of the same alias are not prevented,
+  as before.
+
+For anyone extending the plugin:
+
+| Added / changed | Notes |
+| --- | --- |
+| `Card\CardInserterInterface` | new, implemented by `Card\CardInserter`; decorate it to change how cards are inserted |
+| `Upc\PayplugCardPersister::__construct()` | the `ManagerRegistry` argument is replaced by `CardInserterInterface` |
+| `Handler\PaymentNotificationHandler::__construct()` | new optional last argument `?CardInserterInterface $cardInserter = null`; without it the handler builds a `CardInserter` from its `ManagerRegistry` |
+
 # Upgrading from 1.0.0
 
 1. Skip the faulty migration

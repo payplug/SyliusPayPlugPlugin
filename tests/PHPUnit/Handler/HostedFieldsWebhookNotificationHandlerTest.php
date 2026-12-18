@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\PayPlug\SyliusPayPlugPlugin\PHPUnit\Handler;
 
-use Doctrine\Persistence\ManagerRegistry;
+use PayPlug\SyliusPayPlugPlugin\Card\CardInserterInterface;
 use PayPlug\SyliusPayPlugPlugin\Entity\Card;
 use PayPlug\SyliusPayPlugPlugin\Handler\HostedFieldsWebhookNotificationHandler;
 use PayPlug\SyliusPayPlugPlugin\Upc\AuthorizationDetails;
@@ -41,7 +41,7 @@ final class HostedFieldsWebhookNotificationHandlerTest extends TestCase
 
     private RepositoryInterface&MockObject $payplugCardRepository;
 
-    private ManagerRegistry&MockObject $managerRegistry;
+    private CardInserterInterface&MockObject $cardInserter;
 
     private HostedFieldsWebhookNotificationHandler $handler;
 
@@ -57,7 +57,7 @@ final class HostedFieldsWebhookNotificationHandlerTest extends TestCase
         $this->logger = $this->createMock(LoggerInterface::class);
         $this->payplugCardFactory = $this->createMock(FactoryInterface::class);
         $this->payplugCardRepository = $this->createMock(RepositoryInterface::class);
-        $this->managerRegistry = $this->createMock(ManagerRegistry::class);
+        $this->cardInserter = $this->createMock(CardInserterInterface::class);
 
         $this->handler = new HostedFieldsWebhookNotificationHandler(
             $this->paymentRepository,
@@ -65,7 +65,7 @@ final class HostedFieldsWebhookNotificationHandlerTest extends TestCase
             $this->configurationRepository,
             $this->lock,
             $this->logger,
-            new PayplugCardPersister($this->payplugCardFactory, $this->payplugCardRepository, $this->managerRegistry),
+            new PayplugCardPersister($this->payplugCardFactory, $this->payplugCardRepository, $this->cardInserter),
         );
     }
 
@@ -139,7 +139,7 @@ final class HostedFieldsWebhookNotificationHandlerTest extends TestCase
             $this->configurationRepository,
             $this->lock,
             $this->logger,
-            new PayplugCardPersister($this->payplugCardFactory, $this->payplugCardRepository, $this->managerRegistry),
+            new PayplugCardPersister($this->payplugCardFactory, $this->payplugCardRepository, $this->cardInserter),
         );
 
         $this->paymentRepository->expects(self::never())->method('isTreated');
@@ -314,7 +314,7 @@ final class HostedFieldsWebhookNotificationHandlerTest extends TestCase
 
         $card = new Card();
         $this->payplugCardFactory->method('createNew')->willReturn($card);
-        $this->payplugCardRepository->expects(self::once())->method('add')->with($card);
+        $this->cardInserter->expects(self::once())->method('insertIfAbsent')->with($card)->willReturn(true);
 
         $this->handler->treat($payment, $body, ['Authorization' => 'Bearer shared-secret']);
 
@@ -356,7 +356,7 @@ final class HostedFieldsWebhookNotificationHandlerTest extends TestCase
 
         $card = new Card();
         $this->payplugCardFactory->method('createNew')->willReturn($card);
-        $this->payplugCardRepository->expects(self::once())->method('add')->with($card);
+        $this->cardInserter->expects(self::once())->method('insertIfAbsent')->with($card)->willReturn(true);
         $this->logger->expects(self::never())->method('error');
 
         $this->handler->treat($payment, $body, ['Authorization' => 'Bearer shared-secret']);
@@ -383,7 +383,7 @@ final class HostedFieldsWebhookNotificationHandlerTest extends TestCase
 
         $payment = $this->payment(42, 1000, details: ['hosted_fields_save_card' => false]);
 
-        $this->payplugCardRepository->expects(self::never())->method('add');
+        $this->cardInserter->expects(self::never())->method('insertIfAbsent');
 
         $this->handler->treat($payment, $body, ['Authorization' => 'Bearer shared-secret']);
     }
@@ -408,7 +408,7 @@ final class HostedFieldsWebhookNotificationHandlerTest extends TestCase
 
         $this->logger->expects(self::once())->method('error')
             ->with(self::stringContains('no alias id'), self::anything());
-        $this->payplugCardRepository->expects(self::never())->method('add');
+        $this->cardInserter->expects(self::never())->method('insertIfAbsent');
 
         $this->handler->treat($payment, $body, ['Authorization' => 'Bearer shared-secret']);
     }
@@ -430,7 +430,7 @@ final class HostedFieldsWebhookNotificationHandlerTest extends TestCase
 
         $payment = $this->payment(42, 1000, details: ['hosted_fields_save_card' => true]);
 
-        $this->payplugCardRepository->expects(self::never())->method('add');
+        $this->cardInserter->expects(self::never())->method('insertIfAbsent');
 
         $this->handler->treat($payment, $body, ['Authorization' => 'Bearer shared-secret']);
     }
@@ -453,7 +453,7 @@ final class HostedFieldsWebhookNotificationHandlerTest extends TestCase
         $payment = $this->payment(42, 1000, details: ['hosted_fields_save_card' => true], method: $method, customer: $customer);
 
         $this->payplugCardRepository->method('findOneBy')->with(['externalId' => 'card_existing_1', 'isLive' => false])->willReturn(new Card());
-        $this->payplugCardRepository->expects(self::never())->method('add');
+        $this->cardInserter->expects(self::never())->method('insertIfAbsent');
 
         $this->handler->treat($payment, $body, ['Authorization' => 'Bearer shared-secret']);
     }
@@ -609,7 +609,7 @@ final class HostedFieldsWebhookNotificationHandlerTest extends TestCase
             $this->configurationRepository,
             $this->lock,
             $this->logger,
-            new PayplugCardPersister($this->payplugCardFactory, $this->payplugCardRepository, $this->managerRegistry),
+            new PayplugCardPersister($this->payplugCardFactory, $this->payplugCardRepository, $this->cardInserter),
         );
 
         $this->handler->treat($this->payment(42, 1000, null, $details), $body, ['Authorization' => 'Bearer shared-secret']);
@@ -646,7 +646,7 @@ final class HostedFieldsWebhookNotificationHandlerTest extends TestCase
             $this->configurationRepository,
             $this->lock,
             $this->logger,
-            new PayplugCardPersister($this->payplugCardFactory, $this->payplugCardRepository, $this->managerRegistry),
+            new PayplugCardPersister($this->payplugCardFactory, $this->payplugCardRepository, $this->cardInserter),
         );
 
         $payment = $this->payment(42, 1000, null, $details);

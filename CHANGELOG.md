@@ -276,6 +276,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`payment_method` set to the card, `initiator` `PAYER`) instead of sending the shopper to the
   PayPlug page to enter a card again; a payment request handled without a session no longer reads
   the checkout session
+- Saving a card that a concurrent payment has just saved no longer fails the payment notification
+  or the Hosted Fields capture: the card is inserted only if absent, so the payment status update
+  in the same transaction is committed, on PostgreSQL (error 25P02 before) as on MySQL and MariaDB
+  (failed commit before). The insert relies on the unique index of the card alias created by the
+  2.3.0 migrations, which must exist on PostgreSQL (see [UPGRADE.md](UPGRADE.md))
 
 ### Breaking changes for anyone extending the plugin
 
@@ -307,6 +312,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 | `HostedFieldsCaptureData::$last4`, `$expirationMonth`, `$expirationYear`, `$countryCode` | `$card->last4`, `$card->expirationMonth`, `$card->expirationYear`, `$card->countryCode` |
 | `PostPaymentSelectEventSubscriber::__construct()` | now also takes a `LoggerInterface` (container-built) |
 | `CompleteInfoController::__construct()` — `$customerRepository` dropped, now also takes `OneyCompleteInfoOwnershipChecker`, `OneyCompleteInfoEmailHandler` and `TranslatorInterface` | container-built, no replacement needed |
+| `PayplugCardPersister::__construct()` — the `ManagerRegistry` argument is replaced | `CardInserterInterface` (container-built) |
 | Translation keys `ui.hosted_fields.network_selection.label` / `ui.hosted_fields.network_selection.tooltip` | none, the label is the SDK's own, localised through the `locale` option |
 | `PayPlugPaymentDataCreator::__construct()` — `$payplugCardRepository` and `$requestStack` replaced | `SavedCardAccessChecker`, `CheckoutSessionReader` (container-built) |
 | `PayPlugPaymentDataCreator::create()` | new optional `?PaymentRequestPayload $payload` argument; throws `InvalidPaymentRequestPayloadException` for a choice that is missing or cannot be used |
