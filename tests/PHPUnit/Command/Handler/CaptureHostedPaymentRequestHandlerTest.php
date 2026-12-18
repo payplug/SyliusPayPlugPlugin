@@ -6,7 +6,7 @@ namespace Tests\PayPlug\SyliusPayPlugPlugin\PHPUnit\Command\Handler;
 
 use Doctrine\DBAL\LockMode;
 use Doctrine\ORM\EntityManagerInterface;
-use Doctrine\Persistence\ManagerRegistry;
+use PayPlug\SyliusPayPlugPlugin\Card\CardInserterInterface;
 use PayPlug\SyliusPayPlugPlugin\Command\CaptureHostedPaymentRequest;
 use PayPlug\SyliusPayPlugPlugin\Command\Handler\CaptureHostedPaymentRequestHandler;
 use PayPlug\SyliusPayPlugPlugin\Entity\Card;
@@ -80,7 +80,7 @@ final class CaptureHostedPaymentRequestHandlerTest extends TestCase
 
     private RepositoryInterface&MockObject $payplugCardRepository;
 
-    private ManagerRegistry&MockObject $managerRegistry;
+    private CardInserterInterface&MockObject $cardInserter;
 
     private CaptureHostedPaymentRequestHandler $handler;
 
@@ -103,7 +103,7 @@ final class CaptureHostedPaymentRequestHandlerTest extends TestCase
         $this->orderStateMutator = $this->createMock(IOrderStateMutator::class);
         $this->payplugCardFactory = $this->createMock(FactoryInterface::class);
         $this->payplugCardRepository = $this->createMock(RepositoryInterface::class);
-        $this->managerRegistry = $this->createMock(ManagerRegistry::class);
+        $this->cardInserter = $this->createMock(CardInserterInterface::class);
 
         $this->handler = $this->handler($this->logger);
     }
@@ -123,7 +123,7 @@ final class CaptureHostedPaymentRequestHandlerTest extends TestCase
                 $this->requestStack,
             ),
             new PaymentCaptureOutcomeApplier($logger, $this->stateMachine, $this->orderStateMutator, new CheckoutSessionReader($this->requestStack)),
-            new PayplugCardPersister($this->payplugCardFactory, $this->payplugCardRepository, $this->managerRegistry),
+            new PayplugCardPersister($this->payplugCardFactory, $this->payplugCardRepository, $this->cardInserter),
             $logger,
         );
     }
@@ -606,7 +606,7 @@ final class CaptureHostedPaymentRequestHandlerTest extends TestCase
 
         $card = new Card();
         $this->payplugCardFactory->method('createNew')->willReturn($card);
-        $this->payplugCardRepository->expects(self::once())->method('add')->with($card);
+        $this->cardInserter->expects(self::once())->method('insertIfAbsent')->with($card)->willReturn(true);
 
         $this->handler->__invoke(new CaptureHostedPaymentRequest(null));
 
@@ -679,7 +679,7 @@ final class CaptureHostedPaymentRequestHandlerTest extends TestCase
 
         $card = new Card();
         $this->payplugCardFactory->method('createNew')->willReturn($card);
-        $this->payplugCardRepository->expects(self::once())->method('add')->with($card);
+        $this->cardInserter->expects(self::once())->method('insertIfAbsent')->with($card)->willReturn(true);
 
         $this->handler->__invoke(new CaptureHostedPaymentRequest(null));
 
@@ -708,7 +708,7 @@ final class CaptureHostedPaymentRequestHandlerTest extends TestCase
 
         $card = new Card();
         $this->payplugCardFactory->method('createNew')->willReturn($card);
-        $this->payplugCardRepository->expects(self::once())->method('add')->with($card);
+        $this->cardInserter->expects(self::once())->method('insertIfAbsent')->with($card)->willReturn(true);
 
         $this->handler->__invoke(new CaptureHostedPaymentRequest(null));
 
@@ -741,7 +741,7 @@ final class CaptureHostedPaymentRequestHandlerTest extends TestCase
 
         $card = new Card();
         $this->payplugCardFactory->method('createNew')->willReturn($card);
-        $this->payplugCardRepository->expects(self::once())->method('add')->with($card);
+        $this->cardInserter->expects(self::once())->method('insertIfAbsent')->with($card)->willReturn(true);
 
         $this->handler->__invoke(new CaptureHostedPaymentRequest(null));
 
@@ -775,7 +775,7 @@ final class CaptureHostedPaymentRequestHandlerTest extends TestCase
         $this->unifiedApiPaymentCreator->method('createPayment')
             ->willReturn(new PaymentOutput(201, '{"id":"pay_1","execCode":"0000"}', null, null, null));
 
-        $this->payplugCardRepository->expects(self::never())->method('add');
+        $this->cardInserter->expects(self::never())->method('insertIfAbsent');
 
         $this->handler->__invoke(new CaptureHostedPaymentRequest(null));
     }
@@ -790,7 +790,7 @@ final class CaptureHostedPaymentRequestHandlerTest extends TestCase
         $this->unifiedApiPaymentCreator->method('createPayment')
             ->willReturn(new PaymentOutput(201, '{"id":"pay_1","execCode":"0000"}', null, null, null));
 
-        $this->payplugCardRepository->expects(self::never())->method('add');
+        $this->cardInserter->expects(self::never())->method('insertIfAbsent');
 
         $this->handler->__invoke(new CaptureHostedPaymentRequest(null));
     }
@@ -825,7 +825,7 @@ final class CaptureHostedPaymentRequestHandlerTest extends TestCase
         $this->unifiedApiPaymentCreator->method('createPayment')
             ->willReturn(new PaymentOutput(201, '{"id":"pay_1","execCode":"0000"}', null, null, 'alias_new_1'));
 
-        $this->payplugCardRepository->expects(self::never())->method('add');
+        $this->cardInserter->expects(self::never())->method('insertIfAbsent');
 
         $this->handler->__invoke(new CaptureHostedPaymentRequest(null));
     }
