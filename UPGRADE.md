@@ -416,7 +416,9 @@ Apple Pay: the `payplug_shop_checkout_apple_prepare`, `payplug_shop_checkout_app
 `payplug_shop_checkout_apple_cancel` routes accept the same `return_url` and `cancel_url`, in their
 JSON body, form or query. `data.returnUrl` is then the front URL with `payplug_status`, as on the
 redirect flow: `return_url` on success or failure, `cancel_url` (or `return_url`) on cancel. An invalid URL answers
-`400 {"success": false, "data": {"errors": "invalid_return_url"}}`.
+`400 {"success": false, "data": {"errors": "invalid_return_url"}}`. With a `return_url`, the controller
+of these routes no longer writes to the session (no "payment cancelled" flash, no order id for the
+Sylius thank-you page). Without `return_url`, the Twig checkout is unchanged.
 
 ## Without the ShopBundle
 

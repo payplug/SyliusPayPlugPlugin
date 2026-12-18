@@ -192,6 +192,86 @@ final class OrderControllerApplePayReturnUrlTest extends TestCase
         self::assertSame(self::RETURN_URL . '?payplug_status=failed', $data['data']['returnUrl']);
     }
 
+    /**
+     * @return iterable<string, array{string, bool, int, string}>
+     */
+    public static function headlessCalls(): iterable
+    {
+        yield 'prepare failure' => ['initiateApplePaySessionAction', true, 200, self::RETURN_URL . '?payplug_status=failed'];
+        yield 'complete' => ['confirmApplePayPaymentAction', false, 200, self::RETURN_URL . '?payplug_status=completed'];
+        yield 'complete failure' => ['confirmApplePayPaymentAction', true, 400, self::RETURN_URL . '?payplug_status=failed'];
+        yield 'cancel' => ['cancelApplePaySessionAction', false, 200, self::CANCEL_URL . '?payplug_status=canceled'];
+        yield 'cancel failure' => ['cancelApplePaySessionAction', true, 200, self::RETURN_URL . '?payplug_status=failed'];
+    }
+
+    /**
+     * @dataProvider headlessCalls
+     */
+    public function testAHeadlessCallWritesNeitherTheFlashNorTheOrderIdInTheSession(
+        string $action,
+        bool $fails,
+        int $statusCode,
+        string $returnUrl,
+    ): void {
+        $this->givenTheCallFails($fails);
+        $request = $this->request(['return_url' => self::RETURN_URL, 'cancel_url' => self::CANCEL_URL]);
+
+        $response = $this->controller->{$action}($request);
+
+        self::assertSame($statusCode, $response->getStatusCode());
+        self::assertSame($returnUrl, $this->data($response)['data']['returnUrl']);
+        self::assertSame([], $request->getSession()->getFlashBag()->peekAll());
+        self::assertFalse($request->getSession()->has('sylius_order_id'));
+    }
+
+    /**
+     * @dataProvider headlessCalls
+     */
+    public function testAHeadlessCallNeedsNoSession(
+        string $action,
+        bool $fails,
+        int $statusCode,
+        string $returnUrl,
+    ): void {
+        $this->givenTheCallFails($fails);
+        $request = new Request(content: (string) json_encode([
+            'token' => ['paymentData' => []],
+            'return_url' => self::RETURN_URL,
+            'cancel_url' => self::CANCEL_URL,
+        ]));
+
+        $response = $this->controller->{$action}($request);
+
+        self::assertFalse($request->hasSession());
+        self::assertSame($statusCode, $response->getStatusCode());
+        self::assertSame($returnUrl, $this->data($response)['data']['returnUrl']);
+    }
+
+    public function testWithoutFrontUrlACancelledSessionAddsTheCancelledFlash(): void
+    {
+        $this->router->method('generate')->willReturn('/fr_FR/checkout/select-payment');
+        $request = $this->request([]);
+
+        $data = $this->data($this->controller->cancelApplePaySessionAction($request));
+
+        self::assertTrue($data['success']);
+        self::assertSame(['sylius.payment.cancelled'], $request->getSession()->getFlashBag()->peek('error'));
+    }
+
+    private function givenTheCallFails(bool $fails): void
+    {
+        if (!$fails) {
+            $this->applePayPaymentProvider->method('patch')->willReturn($this->payment(PaymentInterface::STATE_COMPLETED));
+
+            return;
+        }
+
+        $failure = new \RuntimeException('PayPlug unavailable');
+        $this->applePayPaymentProvider->method('provide')->willThrowException($failure);
+        $this->applePayPaymentProvider->method('patch')->willThrowException($failure);
+        $this->resourceUpdateHandler->method('handle')->willThrowException($failure);
+    }
+
     private function controller(): OrderController
     {
         $controller = (new \ReflectionClass(OrderController::class))->newInstanceWithoutConstructor();
