@@ -237,6 +237,10 @@ A decoupled front can send `return_url` and `cancel_url` in the payload of a Sho
 
 A decoupled front can pay with Hosted Fields or Integrated Payment through the Shop API alone, without the Twig checkout. You can check the payloads, the errors and how to display the 3-D Secure page safely in [UPGRADE.md](UPGRADE.md#card-payments-on-the-shop-api-pre-3959).
 
+## Oney and Scalapay on the Shop API
+
+A decoupled front can read the Oney eligibility and simulation of a cart, and the Scalapay widget settings, as JSON from the Shop API. You can check the routes, the response shapes and the reason codes in [UPGRADE.md](UPGRADE.md#oney-and-scalapay-on-the-shop-api-pre-3960).
+
 ## Doc
 - [Development](https://github.com/payplug/SyliusPayPlugPlugin/wiki/Development)
 - [Release Process](RELEASE.md)

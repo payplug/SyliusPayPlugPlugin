@@ -11,6 +11,8 @@ use Symfony\Contracts\Service\ResetInterface;
 
 final class GatewayAccountResolver implements GatewayAccountResolverInterface, ResetInterface
 {
+    private const ONEY_PERMISSION = 'can_use_oney';
+
     /** @var \WeakMap<PaymentMethodInterface, array> */
     private \WeakMap $accounts;
 
@@ -34,9 +36,8 @@ final class GatewayAccountResolver implements GatewayAccountResolverInterface, R
 
     public function oneyLimits(PaymentMethodInterface $paymentMethod, string $currencyCode): ?array
     {
-        $configuration = $this->account($paymentMethod)['configuration'] ?? null;
-        $oney = \is_array($configuration) ? ($configuration['oney'] ?? null) : null;
-        if (!\is_array($oney) || !\is_array($oney['min_amounts'] ?? null) || !\is_array($oney['max_amounts'] ?? null)) {
+        $oney = $this->oneyConfiguration($paymentMethod);
+        if (!\is_array($oney['min_amounts'] ?? null) || !\is_array($oney['max_amounts'] ?? null)) {
             return null;
         }
 
@@ -49,9 +50,45 @@ final class GatewayAccountResolver implements GatewayAccountResolverInterface, R
         return ['currency' => $currencyCode, 'minAmount' => (int) $minAmount, 'maxAmount' => (int) $maxAmount];
     }
 
+    public function oneyPermission(PaymentMethodInterface $paymentMethod): bool
+    {
+        $permissions = $this->account($paymentMethod)['permissions'] ?? null;
+
+        return \is_array($permissions) && (bool) ($permissions[self::ONEY_PERMISSION] ?? false);
+    }
+
+    public function oneyAllowedCountries(PaymentMethodInterface $paymentMethod): ?array
+    {
+        $countries = $this->oneyConfiguration($paymentMethod)['allowed_countries'] ?? null;
+        if (!\is_array($countries)) {
+            return null;
+        }
+
+        $codes = [];
+        foreach ($countries as $country) {
+            if (!\is_string($country)) {
+                return null;
+            }
+            $codes[] = $country;
+        }
+
+        return $codes;
+    }
+
     public function reset(): void
     {
         $this->accounts = new \WeakMap();
+    }
+
+    /**
+     * @return array<array-key, mixed>
+     */
+    private function oneyConfiguration(PaymentMethodInterface $paymentMethod): array
+    {
+        $configuration = $this->account($paymentMethod)['configuration'] ?? null;
+        $oney = \is_array($configuration) ? ($configuration['oney'] ?? null) : null;
+
+        return \is_array($oney) ? $oney : [];
     }
 
     private function account(PaymentMethodInterface $paymentMethod): array

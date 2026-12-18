@@ -38,6 +38,36 @@ final class PproConfigTest extends TestCase
         yield 'name is an int' => [['name' => 3]];
     }
 
+    /**
+     * @dataProvider modesProvider
+     *
+     * @param array<string, mixed> $gatewayConfig
+     */
+    public function testIsFetchedInModeOfComparesTheStoredModeWithTheGateway(
+        ?bool $storedLive,
+        array $gatewayConfig,
+        bool $expected,
+    ): void {
+        $config = PproConfig::fromArray(['live' => $storedLive]);
+
+        self::assertNotNull($config);
+        self::assertSame($expected, $config->isFetchedInModeOf($gatewayConfig));
+    }
+
+    /**
+     * @return iterable<string, array{bool|null, array<string, mixed>, bool}>
+     */
+    public static function modesProvider(): iterable
+    {
+        yield 'TEST and TEST' => [false, ['live' => false], true];
+        yield 'LIVE and LIVE' => [true, ['live' => true], true];
+        yield 'LIVE block, TEST gateway' => [true, ['live' => false], false];
+        yield 'TEST block, LIVE gateway' => [false, ['live' => true], false];
+        yield 'TEST block, gateway without mode' => [false, [], true];
+        yield 'block without mode' => [null, ['live' => false], false];
+        yield 'gateway mode not a boolean' => [true, ['live' => 'yes'], false];
+    }
+
     public function testPartialBlockIsReadWithDefaults(): void
     {
         $config = PproConfig::fromArray(['configured_amount' => ['min' => 1000, 'max' => null]]);

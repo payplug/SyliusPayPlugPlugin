@@ -12,11 +12,14 @@ use PayPlug\SyliusPayPlugPlugin\Gateway\ApplePayGatewayFactory;
 use PayPlug\SyliusPayPlugPlugin\Gateway\BancontactGatewayFactory;
 use PayPlug\SyliusPayPlugPlugin\Gateway\OneyGatewayFactory;
 use PayPlug\SyliusPayPlugPlugin\Gateway\PayPlugGatewayFactory;
+use PayPlug\SyliusPayPlugPlugin\Gateway\ScalapayGatewayFactory;
 use PayPlug\SyliusPayPlugPlugin\Gateway\WeroGatewayFactory;
 use PayPlug\SyliusPayPlugPlugin\Resolver\GatewayAccountResolverInterface;
+use PayPlug\SyliusPayPlugPlugin\Scalapay\ScalapayShopConfigurationProvider;
 use Psr\Log\LoggerInterface;
 use Sylius\Bundle\ApiBundle\Attribute\AsPaymentConfigurationProvider;
 use Sylius\Bundle\ApiBundle\Payment\PaymentConfigurationProviderInterface;
+use Sylius\Component\Core\Model\OrderInterface;
 use Sylius\Component\Core\Model\PaymentInterface;
 use Sylius\Component\Core\Model\PaymentMethodInterface;
 use Symfony\Component\HttpKernel\Exception\ServiceUnavailableHttpException;
@@ -31,6 +34,7 @@ final class PayplugPaymentConfigurationProvider implements PaymentConfigurationP
         ApplePayGatewayFactory::FACTORY_NAME,
         AmericanExpressGatewayFactory::FACTORY_NAME,
         WeroGatewayFactory::FACTORY_NAME,
+        ScalapayGatewayFactory::FACTORY_NAME,
     ];
 
     public function __construct(
@@ -39,6 +43,7 @@ final class PayplugPaymentConfigurationProvider implements PaymentConfigurationP
         private string $integratedPaymentSdkUrl,
         private string $integratedPaymentDomain,
         private LoggerInterface $logger,
+        private ScalapayShopConfigurationProvider $scalapayConfigurationProvider,
     ) {
     }
 
@@ -69,6 +74,7 @@ final class PayplugPaymentConfigurationProvider implements PaymentConfigurationP
             $configuration += match ($factoryName) {
                 PayPlugGatewayFactory::FACTORY_NAME => $this->displayModeConfiguration($paymentMethod, $gatewayConfig->getConfig()),
                 OneyGatewayFactory::FACTORY_NAME => $this->oneyConfiguration($paymentMethod, $payment->getCurrencyCode()),
+                ScalapayGatewayFactory::FACTORY_NAME => $this->scalapayConfiguration($paymentMethod, $payment->getOrder()),
                 default => [],
             };
         } catch (GatewayConfigurationException | GatewayAccountUnavailableException | PayplugException $exception) {
@@ -123,5 +129,13 @@ final class PayplugPaymentConfigurationProvider implements PaymentConfigurationP
         $limits = $this->gatewayAccountResolver->oneyLimits($paymentMethod, $currencyCode);
 
         return null === $limits ? [] : [PaymentConfigurationKeys::ONEY_LIMITS => $limits];
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function scalapayConfiguration(PaymentMethodInterface $paymentMethod, ?OrderInterface $order): array
+    {
+        return null === $order ? [] : $this->scalapayConfigurationProvider->forOrder($order, $paymentMethod);
     }
 }
