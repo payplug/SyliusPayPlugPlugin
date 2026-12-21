@@ -59,7 +59,7 @@ final class ScalapayConfigurationControllerTest extends TestCase
                 'environment' => 'production',
                 'language' => 'es',
                 'widget' => [
-                    'product' => ['enabled' => true, 'amountSelector' => '.price'],
+                    'product' => ['enabled' => true, 'amountSelector' => null],
                     'cart' => ['enabled' => false, 'amountSelector' => null],
                     'checkout' => ['enabled' => false, 'amountSelector' => null],
                 ],

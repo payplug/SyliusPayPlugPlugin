@@ -194,7 +194,8 @@ What to do on upgrade:
 
 The three routes also refuse an order that is already paid, with their usual JSON failure
 (`success: false`, 200 for `prepare` and `cancel`, 400 for `complete`), whose `data.returnUrl` is the
-order page. A failed `complete` no longer returns the exception message in `data.message`.
+order page, or the front `return_url` with `payplug_status=failed` when one is given. A failed
+`complete` no longer returns the exception message in `data.message`.
 
 # Apple Pay routes: POST only (PRE-3980)
 
@@ -335,6 +336,48 @@ For anyone extending the plugin:
 | `Controller\CompleteInfoController::__construct()` | now `(OneyInvalidDataRetriever, RepositoryInterface $orderRepository, OneyCompleteInfoOwnershipChecker, OneyCompleteInfoEmailHandler, TranslatorInterface)`; `$customerRepository` is dropped (container-built) |
 | `Checker\OneyCompleteInfoOwnershipChecker`, `Handler\OneyCompleteInfoEmailHandler`, `Handler\OneyCompleteInfoEmailResult` | new services and enum used by the controller |
 
+# PayPlug payment references (PRE-3893)
+
+Payment and refund notifications now find their payment through the `payplug_payment_reference`
+table, which holds every PayPlug id recorded in the details of a PayPlug payment (payment, operation,
+refund, capture and cancellation ids). It is kept up to date whenever a payment is saved through
+Doctrine.
+
+What to do on upgrade:
+
+1. **Run `bin/console doctrine:migrations:migrate`.** The migration creates the table, then fills it
+   from the existing payments of the PayPlug gateways, read in batches of 500. It runs on MySQL,
+   MariaDB and PostgreSQL, and prints the number of references inserted and of payments skipped. A
+   payment is skipped when its details are not a JSON object or hold a PayPlug id already recorded
+   for another payment; if any is, run the command below to get their ids in the `payplug` log.
+   The migration opens no transaction: if it stops during the backfill, the table is kept and
+   running `doctrine:migrations:migrate` again completes it.
+   Its duration grows with the number of PayPlug payments: each batch of 500 costs two SELECTs, at
+   most one DELETE and one multi-row INSERT, so plan for it on a shop with many payments.
+   `--dry-run` writes nothing on a first run, but if the table already exists (an interrupted run,
+   or `doctrine:schema:update`), it completes the missing references as the command below would:
+   doctrine/migrations runs the backfill step on a dry run too.
+2. **If a notification for a payment created before the upgrade is not recognised** (the `payplug`
+   log channel then reports a PayPlug id matching no payment), run:
+
+   ```bash
+   bin/console payplug:payment-references:rebuild
+   ```
+
+   It rebuilds the references of every PayPlug payment from its details, can be run again at any
+   time, and prints the number of references it inserted and of payments it skipped; the `payplug`
+   log channel lists each skipped payment id and the reason.
+
+No change to the application's `Payment` class, its mapping or the `sylius_payment` table is needed.
+
+For anyone extending the plugin:
+
+| Added / changed | Notes |
+| --- | --- |
+| `Repository\PaymentRepositoryInterface::findOneByPayPlugPaymentId()` | same signature; matches the PayPlug ids recorded in the payment details exactly (case sensitive) instead of any substring of the details |
+| `OrderPay\Provider\NotifyRefundPaymentProvider::__construct()` | new required argument `LoggerInterface $logger` |
+| Payment details written outside Doctrine (raw SQL) | are not indexed until `payplug:payment-references:rebuild` is run |
+
 # Front return and cancel URLs (PRE-3955)
 
 A decoupled front can choose where the shopper lands after paying or cancelling at PayPlug. Without
@@ -466,32 +509,6 @@ For anyone extending the plugin:
 | `Upc\PaymentCaptureContextBuilder::__construct()` | takes `ReturnUrlProviderInterface` and `FrontUrlResolver` instead of the Shop after-pay URL provider |
 | Cancel URL of the redirect payment methods | `<after-pay URL>?status=canceled` instead of `<after-pay URL>?&status=canceled`, read the same way |
 | `Provider\PaymentTokenProvider` | removed, it was not used |
-
-# Apple Pay routes (PRE-3958)
-
-The three Apple Pay routes now identify the order by its token (`tokenValue`) instead of its id, as
-the Sylius order page does. Their names and HTTP methods are unchanged:
-
-| Route | Before | Now |
-| --- | --- | --- |
-| `payplug_shop_checkout_apple_prepare` | `/payplug/apple-pay/prepare/{id}` | `/payplug/apple-pay/prepare/{tokenValue}` |
-| `payplug_shop_checkout_apple_confirm` | `/payplug/apple-pay/complete/{id}` | `/payplug/apple-pay/complete/{tokenValue}` |
-| `payplug_shop_checkout_apple_cancel` | `/payplug/apple-pay/cancel/{id}` | `/payplug/apple-pay/cancel/{tokenValue}` |
-
-On a channel with an enabled Apple Pay payment method, a token is now assigned to the cart when the
-payment step is displayed, instead of when the order is placed.
-
-What to do on upgrade:
-
-- **If your theme overrides `@PayPlugSyliusPayPlugPlugin/shop/select_payment/_apple_pay.html.twig`**,
-  generate the three routes with `{'tokenValue': order.tokenValue}` instead of `{'id': order.id}`:
-  the old parameter no longer matches the routes and the page fails to render.
-- If your own code calls these routes, pass the order token instead of the order id.
-
-The three routes also refuse an order that is already paid, with their usual JSON failure
-(`success: false`, 200 for `prepare` and `cancel`, 400 for `complete`), whose `data.returnUrl` is the
-order page, or the front `return_url` with `payplug_status=failed` when one is given. A failed
-`complete` no longer returns the exception message in `data.message`.
 
 # Card payments on the Shop API (PRE-3959)
 

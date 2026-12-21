@@ -55,7 +55,7 @@ final class PproEligibilityChecker
      */
     public function amountRange(PaymentMethodInterface $paymentMethod): ?array
     {
-        $config = $this->readStoredConfig($paymentMethod);
+        $config = $this->storedConfig($paymentMethod);
 
         return null === $config ? null : $config->amountRange($this->trustsDisabledFlag($config));
     }

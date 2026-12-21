@@ -20,7 +20,8 @@ API_PLATFORM_SF64_ADVISORIES := \
     PKSA-dnc8-62hq-gp6t \
     PKSA-5y1y-5nxq-5nds \
     PKSA-jqcy-c6jv-nz7g
-AUDIT_IGNORE := $(strip $(if $(SYLIUS_2_1),sylius/sylius) $(if $(SYMFONY_6_4),$(API_PLATFORM_SF64_ADVISORIES)))
+LIBPHONENUMBER_ADVISORIES := PKSA-bwjr-ntkx-rszd
+AUDIT_IGNORE := $(strip $(if $(SYLIUS_2_1),sylius/sylius) $(if $(SYMFONY_6_4),$(API_PLATFORM_SF64_ADVISORIES)) $(LIBPHONENUMBER_ADVISORIES))
 AUDIT_IGNORE_JSON := [$(subst $(SPACE),$(COMMA),$(patsubst %,"%",$(AUDIT_IGNORE)))]
 # TODO: Remove alpha when stable
 SYLIUS_PACKAGES = sylius/test-application:"~$(SYLIUS_MINOR).0-alpha@alpha" sylius/sylius:"~$(SYLIUS_MINOR).0"
@@ -136,7 +137,12 @@ install-sylius-dependencies: ## Install the Composer dependencies only, for [SYL
 	@# PKSA-5y1y-5nxq-5nds (>=4.0.0,<=4.4.8) and PKSA-jqcy-c6jv-nz7g (>=4.0.0,<4.4.11).
 	@# They are ignored by ID for Symfony 6.4 only, so any other advisory still blocks the install.
 	@# To be removed with the Symfony 6.4 matrix entries (PRE-3967).
-	@# Both ignores are set for the resolution below only and removed right after, so composer.json keeps no trace of them.
+	@# LIBPHONENUMBER_ADVISORIES: giggsey/libphonenumber-for-php PKSA-bwjr-ntkx-rszd (<=9.0.45, quadratic run time in
+	@# findNumbers()) covers every 8.x release, and payplug/unified-plugin-core requires exactly 8.13.45, so no version is
+	@# installable until UPC allows a fixed 9.x release. Neither the plugin nor UPC calls findNumbers(). It is ignored by ID
+	@# for every Sylius and Symfony version, since any resolution without the lock hits it. To be removed once UPC allows a
+	@# fixed libphonenumber version.
+	@# These ignores are set for the resolution below only and removed right after, so composer.json keeps no trace of them.
 	@# audit.ignore is used because Composer 2.9 does not know policy.advisories.ignore.
 	$(if $(AUDIT_IGNORE),${COMPOSER} config --json audit.ignore '$(AUDIT_IGNORE_JSON)')
 	if platform=$$(${COMPOSER} check-platform-reqs --lock 2>&1); then \

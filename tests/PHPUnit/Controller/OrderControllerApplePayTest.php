@@ -786,6 +786,28 @@ final class OrderControllerApplePayTest extends KernelTestCase
         $this->assertNoLogHoldsTheOrderToken();
     }
 
+    /**
+     * @dataProvider failures
+     */
+    public function testAFailureWithAFrontReturnUrl_logsNeitherTheTokensNorThePayload(
+        string $action,
+        int $statusCode,
+    ): void {
+        $this->givenOrder($this->order(OrderPaymentStates::STATE_AWAITING_PAYMENT, OrderInterface::STATE_NEW));
+        $failure = new \RuntimeException('PayPlug unavailable');
+        $this->applePayPaymentProvider->method('provide')->willThrowException($failure);
+        $this->applePayPaymentProvider->method('patch')->willThrowException($failure);
+        $this->resourceUpdateHandler->method('handle')->willThrowException($failure);
+
+        $response = $this->call($action, self::ORDER_TOKEN, ['return_url' => self::FRONT_RETURN_URL]);
+
+        self::assertSame($statusCode, $response->getStatusCode());
+        self::assertFalse($this->json($response)['success']);
+        self::assertSame(self::FRONT_RETURN_URL . '?payplug_status=failed', $this->json($response)['data']['returnUrl']);
+        self::assertNotEmpty($this->logger->recordsWithLevel('error'));
+        $this->assertNoLogHoldsTheOrderToken();
+    }
+
     public function testACancelWithAFrontCancelUrl_sendsTheShopperThereWithoutLogging(): void
     {
         $this->givenOrder($this->order(OrderPaymentStates::STATE_AWAITING_PAYMENT, OrderInterface::STATE_NEW));

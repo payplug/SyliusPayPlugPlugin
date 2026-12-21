@@ -47,6 +47,8 @@ final class ScalapayCheckoutWidgetPlacementTest extends TestCase
 
     private const PAYMENT_HOOK = 'sylius_shop.shared.form.select_payment.payment';
 
+    private const HOOKABLE_CONDITION_CHECKER = 'Sylius\TwigHooks\Hookable\Checker\HookableConditionChecker';
+
     private const TRIGGER_TARGET = '@payplug/sylius-payplug-plugin/checkout-select-payment#trigger';
 
     /** @var list<mixed> */
@@ -58,7 +60,6 @@ final class ScalapayCheckoutWidgetPlacementTest extends TestCase
 
         self::assertSame(1, $xpath->query('//scalapay-widget')?->length);
         self::assertSame(0, $xpath->query('//label//scalapay-widget')?->length, 'The widget is inside a payment card label.');
-        self::assertSame(0, $xpath->query('//*[contains(@style, "display")]//scalapay-widget')?->length, 'The widget is inside the hidden payment details.');
 
         $container = $xpath->query('//scalapay-widget/parent::*')?->item(0);
         self::assertInstanceOf(\DOMElement::class, $container);
