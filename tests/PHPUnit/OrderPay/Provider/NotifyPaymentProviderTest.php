@@ -152,6 +152,62 @@ final class NotifyPaymentProviderTest extends TestCase
         );
     }
 
+    /**
+     * @return iterable<string, array{mixed}>
+     */
+    public static function nonScalarOrderNumbers(): iterable
+    {
+        yield 'list' => [['ORD-001']];
+        yield 'associative array' => [['id' => 1]];
+        yield 'true' => [true];
+        yield 'false' => [false];
+        yield 'float' => [1.5];
+        yield 'whole float' => [12.0];
+    }
+
+    /**
+     * @dataProvider nonScalarOrderNumbers
+     */
+    public function testGetPayment_withAnOrderNumberThatIsNotAStringNorAnInteger_throwsWithoutQueryingOrders(
+        mixed $orderNumber,
+    ): void
+    {
+        $this->orderRepository->expects(self::never())->method('findOneBy');
+
+        $this->expectException(\InvalidArgumentException::class);
+        $this->expectExceptionMessage('Order number not found in request payload');
+
+        $this->provider->getPayment(
+            Request::create('/', 'POST', [
+                'id' => 'pay_1',
+                'object' => 'payment',
+                'metadata' => ['order_number' => $orderNumber],
+            ]),
+            new PaymentMethod(),
+        );
+    }
+
+    public function testGetPayment_withAJsonObjectAsOrderNumber_throwsWithoutQueryingOrders(): void
+    {
+        $this->orderRepository->expects(self::never())->method('findOneBy');
+
+        $this->expectException(\InvalidArgumentException::class);
+        $this->expectExceptionMessage('Order number not found in request payload');
+
+        $this->provider->getPayment(
+            Request::create(
+                '/',
+                'POST',
+                [],
+                [],
+                [],
+                ['CONTENT_TYPE' => 'application/json'],
+                '{"id":"pay_1","object":"payment","metadata":{"order_number":{"a":1}}}',
+            ),
+            new PaymentMethod(),
+        );
+    }
+
     public function testGetPayment_whenTheOrderHasNoPaymentWithThePayloadId_throws(): void
     {
         [$order] = $this->orderWithPayment('pay_other');
