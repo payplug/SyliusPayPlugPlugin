@@ -12,7 +12,7 @@ final class PaymentConfigurationKeysTest extends TestCase
     public function testAllowedContainsExactlyTheDocumentedKeys(): void
     {
         self::assertSame(
-            ['gatewayType', 'testMode', 'hostedFieldsMode', 'companyId', 'sdkUrl', 'securedDomain', 'oneyLimits'],
+            ['gatewayType', 'testMode', 'hostedFieldsMode', 'companyId', 'sdkUrl', 'securedDomain', 'oneyLimits', 'merchantToken', 'environment', 'language', 'widget', 'eligibility'],
             PaymentConfigurationKeys::ALLOWED,
         );
     }
@@ -43,6 +43,11 @@ final class PaymentConfigurationKeysTest extends TestCase
             PaymentConfigurationKeys::SDK_URL => 'https://sdk.example.test/sdk.js',
             PaymentConfigurationKeys::SECURED_DOMAIN => 'https://secure.example.test',
             PaymentConfigurationKeys::ONEY_LIMITS => ['currency' => 'EUR', 'minAmount' => 10000, 'maxAmount' => 300000],
+            PaymentConfigurationKeys::MERCHANT_TOKEN => 'TESTTOKEN1',
+            PaymentConfigurationKeys::ENVIRONMENT => 'production',
+            PaymentConfigurationKeys::LANGUAGE => 'fr',
+            PaymentConfigurationKeys::WIDGET => ['checkout' => ['enabled' => true, 'amountSelector' => '#total']],
+            PaymentConfigurationKeys::ELIGIBILITY => ['eligible' => true, 'reasons' => []],
         ];
 
         self::assertSame($configuration, PaymentConfigurationKeys::filter($configuration));

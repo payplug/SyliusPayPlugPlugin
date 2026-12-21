@@ -698,6 +698,162 @@ For anyone extending the plugin:
 | `Upc\PayplugCardPersister::__construct()` | the `ManagerRegistry` argument is replaced by `CardInserterInterface` |
 | `Handler\PaymentNotificationHandler::__construct()` | new optional last argument `?CardInserterInterface $cardInserter = null`; without it the handler builds a `CardInserter` from its `ManagerRegistry` |
 
+# Oney and Scalapay on the Shop API (PRE-3960)
+
+Three routes are added under the Sylius Shop API prefix. They are declared as attributes on the
+controllers of `src/Controller/Api/`, loaded by the existing `src/Controller/` import of
+`@PayPlugSyliusPayPlugPlugin/config/routing/shop.yaml`, and served by the Shop API firewall
+(anonymous access, stateless). They take no `{_locale}` prefix and never read the session cart.
+Amounts are in cents. Every error is a JSON body `{code, message}`: `code` is the contract, `message`
+is an English debug text.
+
+| Route | Path |
+| --- | --- |
+| `payplug_sylius_shop_api_oney_eligibility` | `GET /api/v2/shop/orders/{tokenValue}/payplug/oney/eligibility` |
+| `payplug_sylius_shop_api_oney_simulation` | `GET /api/v2/shop/orders/{tokenValue}/payplug/oney/simulation` |
+| `payplug_sylius_shop_api_scalapay_configuration` | `GET /api/v2/shop/payplug/scalapay/configuration` |
+
+The Twig routes `payplug_sylius_oney_is_product_eligible`, `payplug_sylius_oney_simulation_popin` and
+`payplug_sylius_oney_complete_info` are unchanged.
+
+## Order-scoped routes
+
+The order is the one carrying `tokenValue` in the channel of the request, and must still be a cart.
+It is read under the rule the Sylius Shop API applies to orders: a logged-in shop user reads their
+own carts only, a visitor reads the carts of a customer without account and the carts created as
+guest. Any other cart answers like an unknown token.
+
+| Status | `code` | When |
+| --- | --- | --- |
+| 404 | `order_not_found` | no order of the request channel readable by the request user has this token |
+| 409 | `order_not_in_cart_state` | the order is placed |
+| 503 | `payplug_unavailable` | the PayPlug account of the Oney payment method cannot be read |
+
+## Oney eligibility
+
+Applies the rules that remove Oney from the payment methods (Oney enabled on the channel and on the
+PayPlug account, amount, number of items, countries) and the rule checked when Oney is submitted
+(customer email, mobile phones). The account is the one of the enabled Oney payment method of the
+order's channel. An ineligible order is an answer, not an error:
+
+```json
+{
+    "eligible": false,
+    "reasons": [{"code": "oney_amount_below_minimum", "minAmount": 10000, "currency": "EUR"}],
+    "limits": {"currency": "EUR", "minAmount": 10000, "maxAmount": 300000},
+    "maxItems": 999
+}
+```
+
+`limits` is `null` when Oney is not enabled or the account has no limits for the order currency.
+
+| Reason `code` | Parameters |
+| --- | --- |
+| `oney_not_enabled` | (no other reason is evaluated) |
+| `oney_amount_below_minimum` | `minAmount`, `currency` |
+| `oney_amount_above_maximum` | `maxAmount`, `currency` |
+| `oney_currency_not_supported` | |
+| `oney_too_many_items` | `maxItems` |
+| `oney_address_missing` | |
+| `oney_country_not_eligible` | `allowedCountries` |
+| `oney_email_invalid` | |
+| `oney_shipping_phone_invalid` | |
+| `oney_billing_phone_invalid` | |
+
+## Oney simulation
+
+```json
+{
+    "currency": "EUR",
+    "currentTotal": 45845,
+    "minAmount": 10000,
+    "maxAmount": 300000,
+    "choices": [{
+        "code": "oney_x3_with_fees",
+        "downPaymentAmount": 15739,
+        "installments": [{"amount": 15281, "date": "2020-11-26T01:00:00.000000Z"}, {"amount": 15283, "date": "2020-12-26T01:00:00.000000Z"}],
+        "count": 3,
+        "totalCost": 458,
+        "effectiveAnnualPercentageRate": 20.0
+    }]
+}
+```
+
+`code` is the Oney payment choice, `count` the number of payments including the down payment,
+`date` is left out of an installment PayPlug returns without it, and
+`effectiveAnnualPercentageRate` is `null` when PayPlug returns no rate. A choice PayPlug returns
+incomplete is left out and logged with its code only. The simulation is the one the Twig
+popin shows: same cache, same country (read from the order locale).
+
+| Status | `code` | When |
+| --- | --- | --- |
+| 422 | `oney_order_ineligible` | the eligibility above has reasons, returned in `reasons`; PayPlug is not called |
+| 502 | `oney_simulation_unavailable` | PayPlug returned no usable simulation (logged), or the order locale has no region to read the country from, such as `fr` (logged with the locale code; PayPlug is not called) |
+
+## Scalapay
+
+The payment configuration endpoint
+`GET /api/v2/shop/orders/{tokenValue}/payments/{paymentId}/configuration` now also answers for
+Scalapay payment methods:
+
+```json
+{
+    "gatewayType": "payplug_scalapay",
+    "testMode": true,
+    "merchantToken": "<public Scalapay merchant token>",
+    "environment": "integration",
+    "language": "fr",
+    "widget": {
+        "product": {"enabled": false, "amountSelector": null},
+        "cart": {"enabled": false, "amountSelector": null},
+        "checkout": {"enabled": true, "amountSelector": "#sylius-shop-checkout-summary-order-total"}
+    },
+    "eligibility": {"eligible": true, "reasons": [], "currency": "EUR", "minAmount": 500, "maxAmount": 200000}
+}
+```
+
+- `merchantToken` is the public token the Scalapay widget is rendered with, left out when it was not
+  fetched in the current TEST/LIVE mode.
+- `environment` is `production` or `integration`; the front leaves the widget `environment` attribute
+  out on `production`.
+- `language` is the order locale mapped to a language the widget speaks, `en` otherwise.
+- `amountSelector` is `null` when the page is turned off or its stored selector is not valid.
+- `minAmount` and `maxAmount` are the PayPlug limits narrowed by the merchant, `null` when no PayPlug
+  limits were captured in the current TEST/LIVE mode.
+- `eligible` is the widget verdict: it requires the payment method to be enabled, the order in euros,
+  PayPlug limits and a merchant token captured in the current TEST/LIVE mode, and the amount and
+  billing country accepted by the rule the checkout list uses. The checkout list does not need the
+  merchant token and falls back to the live account check when no limits are stored, so it can show
+  Scalapay while `eligible` is `false` with `scalapay_widget_unavailable`.
+
+| Reason `code` | Parameters |
+| --- | --- |
+| `scalapay_method_not_enabled` | |
+| `scalapay_currency_not_supported` | |
+| `scalapay_amount_below_minimum` | `minAmount`, `currency` |
+| `scalapay_amount_above_maximum` | `maxAmount`, `currency` |
+| `scalapay_country_not_eligible` | |
+| `scalapay_widget_unavailable` | no merchant token or no PayPlug limits stored for the current mode |
+
+`GET /api/v2/shop/payplug/scalapay/configuration` gives the same values for the enabled Scalapay
+payment method of the request channel, for the product and cart pages, with the request locale. It
+has no order, so its `eligibility` only holds `currency`, `minAmount` and `maxAmount`: the front
+compares its own amount to them. A channel without an enabled Scalapay payment method answers 404
+`scalapay_not_available`.
+
+For anyone extending the plugin:
+
+| Added / changed | Notes |
+| --- | --- |
+| `Resolver\GatewayAccountResolverInterface` | gains `oneyPermission()` and `oneyAllowedCountries()` |
+| `Provider\PaymentConfiguration\PayplugPaymentConfigurationProvider::__construct()` | takes `Scalapay\ScalapayShopConfigurationProvider` |
+| `Scalapay\ScalapayWidgetResolver::SUPPORTED_LOCALES` | now an alias of `Scalapay\ScalapayWidgetLanguage::SUPPORTED_LOCALES` |
+| `Ppro\PproConfig::isCountryEligible()` | now public |
+| `Ppro\PproConfig::isFetchedInModeOf()` | new: whether a stored block was fetched in the gateway's current TEST/LIVE mode |
+| `Ppro\PproConfig::CURRENCY` | new public constant (`EUR`), used by the PPRO eligibility checker and the Scalapay widget |
+| `Ppro\PproEligibilityChecker::storedConfig()` | public, renamed from the private `readStoredConfig()`; same semantics |
+| `Oney\OneySimulationNormalizer::__construct()` | takes a `Psr\Log\LoggerInterface` (the `payplug` channel) |
+
 # Upgrading from 1.0.0
 
 1. Skip the faulty migration

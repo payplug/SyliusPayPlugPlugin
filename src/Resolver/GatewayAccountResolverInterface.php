@@ -16,4 +16,11 @@ interface GatewayAccountResolverInterface
      * @return array{currency: string, minAmount: int, maxAmount: int}|null amounts in minor units
      */
     public function oneyLimits(PaymentMethodInterface $paymentMethod, string $currencyCode): ?array;
+
+    public function oneyPermission(PaymentMethodInterface $paymentMethod): bool;
+
+    /**
+     * @return list<string>|null null when the account carries no usable country list
+     */
+    public function oneyAllowedCountries(PaymentMethodInterface $paymentMethod): ?array;
 }

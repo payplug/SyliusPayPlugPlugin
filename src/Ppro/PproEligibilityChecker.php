@@ -14,8 +14,6 @@ use Sylius\Component\Payment\Model\PaymentMethodInterface;
  */
 final class PproEligibilityChecker
 {
-    private const CURRENCY = 'EUR';
-
     /**
      * A disabled flag older than this no longer hides the method: PayPlug may have activated it
      * since, and it decides at payment time.
@@ -37,11 +35,11 @@ final class PproEligibilityChecker
         string $currencyCode,
         ?string $billingCountryCode,
     ): ?bool {
-        if (self::CURRENCY !== $currencyCode) {
+        if (PproConfig::CURRENCY !== $currencyCode) {
             return false;
         }
 
-        $config = $this->readStoredConfig($paymentMethod);
+        $config = $this->storedConfig($paymentMethod);
         if (null === $config) {
             return null;
         }
@@ -87,7 +85,7 @@ final class PproEligibilityChecker
      * captured, or were cleared by a logout), when the limits were fetched in the other environment
      * (TEST vs LIVE), or when the stored block is malformed (logged).
      */
-    private function readStoredConfig(PaymentMethodInterface $paymentMethod): ?PproConfig
+    public function storedConfig(PaymentMethodInterface $paymentMethod): ?PproConfig
     {
         $gatewayConfig = $paymentMethod->getGatewayConfig();
         $stored = $gatewayConfig?->getConfig()[PproConfig::CONFIG_KEY] ?? null;
@@ -99,8 +97,6 @@ final class PproEligibilityChecker
             ]);
         }
 
-        $live = true === ($gatewayConfig?->getConfig()['live'] ?? false);
-
-        return null === $config?->refreshedAt || $config->live !== $live ? null : $config;
+        return null === $config?->refreshedAt || !$config->isFetchedInModeOf($gatewayConfig?->getConfig() ?? []) ? null : $config;
     }
 }

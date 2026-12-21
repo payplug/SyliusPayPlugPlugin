@@ -26,8 +26,7 @@ use Sylius\Component\Order\Context\CartContextInterface;
  */
 final class ScalapayWidgetResolver
 {
-    /** Languages the Scalapay widget is written in; any other shop language gets English. */
-    public const SUPPORTED_LOCALES = ['en', 'it', 'fr', 'es', 'de', 'pt'];
+    public const SUPPORTED_LOCALES = ScalapayWidgetLanguage::SUPPORTED_LOCALES;
 
     public const PAGE_BY_ROUTE = [
         'sylius_shop_product_show' => ScalapayWidgetSettings::PAGE_PRODUCT,
@@ -176,7 +175,7 @@ final class ScalapayWidgetResolver
             $page,
             $merchantToken,
             json_encode([$amountSelector], \JSON_THROW_ON_ERROR | \JSON_UNESCAPED_SLASHES | \JSON_UNESCAPED_UNICODE),
-            $this->widgetLocale($localeCode),
+            ScalapayWidgetLanguage::fromLocaleCode($localeCode),
             $this->amountSeparator($localeCode),
             $this->environment->attribute(),
         )];
@@ -215,30 +214,6 @@ final class ScalapayWidgetResolver
     {
         return $paymentMethod->isEnabled() &&
             ScalapayGatewayFactory::FACTORY_NAME === $paymentMethod->getGatewayConfig()?->getFactoryName();
-    }
-
-    /**
-     * The token stored with the PayPlug limits, provided it was fetched in the environment (TEST
-     * or LIVE) the gateway is in now.
-     *
-     * @param array<array-key, mixed> $config
-     */
-    private function merchantToken(array $config): ?string
-    {
-        $stored = PproConfig::fromArray($config[PproConfig::CONFIG_KEY] ?? null);
-
-        if (null === $stored || '' === (string) $stored->merchantToken || $stored->live !== (true === ($config['live'] ?? false))) {
-            return null;
-        }
-
-        return $stored->merchantToken;
-    }
-
-    private function widgetLocale(string $localeCode): string
-    {
-        $language = strtolower(explode('_', str_replace('-', '_', $localeCode))[0]);
-
-        return \in_array($language, self::SUPPORTED_LOCALES, true) ? $language : self::DEFAULT_LOCALE;
     }
 
     /**

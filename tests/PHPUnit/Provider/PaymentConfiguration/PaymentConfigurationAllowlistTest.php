@@ -7,14 +7,19 @@ namespace Tests\PayPlug\SyliusPayPlugPlugin\PHPUnit\Provider\PaymentConfiguratio
 use PayPlug\SyliusPayPlugPlugin\ApiClient\PayPlugApiClientFactoryInterface;
 use PayPlug\SyliusPayPlugPlugin\ApiClient\PayPlugApiClientInterface;
 use PayPlug\SyliusPayPlugPlugin\Gateway\PayPlugGatewayFactory;
+use PayPlug\SyliusPayPlugPlugin\Ppro\PproEligibilityChecker;
 use PayPlug\SyliusPayPlugPlugin\Provider\PaymentConfiguration\PaymentConfigurationKeys;
 use PayPlug\SyliusPayPlugPlugin\Provider\PaymentConfiguration\PayplugPaymentConfigurationProvider;
 use PayPlug\SyliusPayPlugPlugin\Resolver\GatewayAccountResolver;
+use PayPlug\SyliusPayPlugPlugin\Scalapay\ScalapayShopConfigurationProvider;
+use PayPlug\SyliusPayPlugPlugin\Scalapay\ScalapayWidgetEnvironment;
 use PHPUnit\Framework\TestCase;
 use Psr\Log\NullLogger;
+use Sylius\Component\Core\Model\OrderInterface;
 use Sylius\Component\Core\Model\PaymentInterface;
 use Sylius\Component\Core\Model\PaymentMethodInterface;
 use Sylius\Component\Payment\Model\GatewayConfigInterface;
+use Symfony\Component\Clock\MockClock;
 
 /**
  * Runs the provider against the real account resolver with secrets planted in every gateway config
@@ -33,7 +38,11 @@ final class PaymentConfigurationAllowlistTest extends TestCase
         'SENTINEL_ACCOUNT_EMAIL',
         'SENTINEL_ACCOUNT_ID',
         'SENTINEL_PERMISSION',
+        'SENTINEL_PPRO_EXTRA',
+        'SENTINEL_WIDGET_EXTRA',
     ];
+
+    private const SCALAPAY_MERCHANT_TOKEN = 'PUBLIC_SCALAPAY_TOKEN';
 
     /**
      * @dataProvider factoriesAndModesProvider
@@ -78,6 +87,37 @@ final class PaymentConfigurationAllowlistTest extends TestCase
         foreach (['payplug_bancontact', 'payplug_apple_pay', 'payplug_american_express', 'payplug_wero'] as $factoryName) {
             yield $factoryName => [$factoryName, [], ['gatewayType', 'testMode']];
         }
+        yield 'scalapay' => [
+            'payplug_scalapay',
+            [
+                'payment_method' => [
+                    'enabled' => true,
+                    'default_amount' => ['min' => 500, 'max' => 200000],
+                    'live' => true,
+                    'refreshed_at' => '2026-11-19T09:00:00+00:00',
+                    'merchant_token' => self::SCALAPAY_MERCHANT_TOKEN,
+                    'api_secret' => 'SENTINEL_PPRO_EXTRA',
+                ],
+                'scalapay_widget' => [
+                    'product' => ['enabled' => true, 'amount_selector' => '.price', 'secret' => 'SENTINEL_WIDGET_EXTRA'],
+                ],
+            ],
+            ['gatewayType', 'testMode', 'merchantToken', 'environment', 'language', 'widget', 'eligibility'],
+        ];
+    }
+
+    public function testTheOnlyScalapayTokenExposedIsTheStoredPublicMerchantToken(): void
+    {
+        $configuration = $this->provide('payplug_scalapay', [
+            'payment_method' => [
+                'enabled' => true,
+                'live' => true,
+                'refreshed_at' => '2026-11-19T09:00:00+00:00',
+                'merchant_token' => self::SCALAPAY_MERCHANT_TOKEN,
+            ],
+        ]);
+
+        self::assertSame(self::SCALAPAY_MERCHANT_TOKEN, $configuration['merchantToken']);
     }
 
     /**
@@ -104,10 +144,16 @@ final class PaymentConfigurationAllowlistTest extends TestCase
         $paymentMethod = $this->createMock(PaymentMethodInterface::class);
         $paymentMethod->method('getGatewayConfig')->willReturn($gatewayConfig);
         $paymentMethod->method('getCode')->willReturn('method_code');
+        $paymentMethod->method('isEnabled')->willReturn(true);
 
         $payment = $this->createMock(PaymentInterface::class);
         $payment->method('getMethod')->willReturn($paymentMethod);
         $payment->method('getCurrencyCode')->willReturn('EUR');
+        $order = $this->createMock(OrderInterface::class);
+        $order->method('getTotal')->willReturn(10000);
+        $order->method('getCurrencyCode')->willReturn('EUR');
+        $order->method('getLocaleCode')->willReturn('fr_FR');
+        $payment->method('getOrder')->willReturn($order);
 
         $apiClient = $this->createMock(PayPlugApiClientInterface::class);
         $apiClient->expects(self::once())->method('getAccount')->willReturn([
@@ -133,6 +179,10 @@ final class PaymentConfigurationAllowlistTest extends TestCase
             'https://sdk.example.test/integrated-payment.js',
             'https://secure.example.test',
             new NullLogger(),
+            new ScalapayShopConfigurationProvider(
+                new PproEligibilityChecker(new NullLogger(), new MockClock('2026-11-19T09:00:00+00:00')),
+                new ScalapayWidgetEnvironment('https://api.payplug.com'),
+            ),
         );
 
         return $provider->provideConfiguration($payment);

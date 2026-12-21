@@ -176,6 +176,16 @@ final class PaymentConfigurationKernelTest extends KernelTestCase
                 return null;
             }
 
+            public function oneyPermission(BasePaymentMethodInterface $paymentMethod): bool
+            {
+                return false;
+            }
+
+            public function oneyAllowedCountries(BasePaymentMethodInterface $paymentMethod): ?array
+            {
+                return null;
+            }
+
             public function reset(): void
             {
             }

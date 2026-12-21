@@ -20,6 +20,16 @@ final class PaymentConfigurationKeys
 
     public const ONEY_LIMITS = 'oneyLimits';
 
+    public const MERCHANT_TOKEN = 'merchantToken';
+
+    public const ENVIRONMENT = 'environment';
+
+    public const LANGUAGE = 'language';
+
+    public const WIDGET = 'widget';
+
+    public const ELIGIBILITY = 'eligibility';
+
     public const ALLOWED = [
         self::GATEWAY_TYPE,
         self::TEST_MODE,
@@ -28,6 +38,11 @@ final class PaymentConfigurationKeys
         self::SDK_URL,
         self::SECURED_DOMAIN,
         self::ONEY_LIMITS,
+        self::MERCHANT_TOKEN,
+        self::ENVIRONMENT,
+        self::LANGUAGE,
+        self::WIDGET,
+        self::ELIGIBILITY,
     ];
 
     /**
