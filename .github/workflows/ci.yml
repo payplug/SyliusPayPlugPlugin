@@ -5,6 +5,7 @@ name: CI
         branches:
             - develop
             - master
+            - 'release/**'
         paths-ignore:
             - README.md
 
@@ -95,7 +96,7 @@ jobs:
 
     sylius-matrix:
         needs: [quality]
-        if: github.base_ref == 'develop'
+        if: github.base_ref == 'develop' || startsWith(github.base_ref, 'release/')
         uses: ./.github/workflows/phpunit-matrix.yml
 
     # -----------------------------------------------------------------------
@@ -104,6 +105,8 @@ jobs:
     #    runs with coverage: none) so coverage generation stays this repo's
     #    own concern, same as payplug/unified-plugin-core's ci.yml.
     #    Coverage target: Sylius 2.1 / Symfony 7.4 / PHP 8.2.
+    #    Coverage and SonarCloud are deliberately left to PRs to develop; PRs to
+    #    release/* skip both.
     # -----------------------------------------------------------------------
     coverage:
         name: Coverage
@@ -180,7 +183,7 @@ jobs:
     # -----------------------------------------------------------------------
     database:
         name: 'Database (${{ matrix.database.name }})'
-        if: github.base_ref == 'develop'
+        if: github.base_ref == 'develop' || startsWith(github.base_ref, 'release/')
         runs-on: ubuntu-latest
         permissions:
             contents: read
