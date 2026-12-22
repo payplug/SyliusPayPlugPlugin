@@ -8,6 +8,7 @@ use PayPlug\SyliusPayPlugPlugin\Controller\UnifiedApiIpnAction;
 use PayPlug\SyliusPayPlugPlugin\Gateway\PayPlugGatewayFactory;
 use PayPlug\SyliusPayPlugPlugin\Handler\HostedFieldsWebhookNotificationHandler;
 use PayPlug\SyliusPayPlugPlugin\Repository\PaymentRepositoryInterface;
+use PayplugUnifiedCore\Exceptions\ApiException;
 use PayplugUnifiedCore\Exceptions\InvalidNotificationException;
 use PHPUnit\Framework\MockObject\MockObject;
 use PHPUnit\Framework\TestCase;
@@ -63,7 +64,7 @@ final class UnifiedApiIpnActionTest extends TestCase
         $request = Request::create('/payplug/v2/ipn', 'POST', content: \json_encode(['id' => 'pay_1', 'execCode' => '0000']));
         $request->headers->set('Authorization', 'Bearer shared-secret');
 
-        $this->hostedFieldsWebhookNotificationHandler->expects(self::once())->method('treat')
+        $this->hostedFieldsWebhookNotificationHandler->expects(self::once())->method('treatReceivedNotification')
             ->with($payment, $request->getContent(), self::callback(static fn (array $headers): bool => 'Bearer shared-secret' === ($headers['authorization'] ?? null)));
 
         $response = $this->action->__invoke($request);
@@ -75,7 +76,7 @@ final class UnifiedApiIpnActionTest extends TestCase
     {
         $payment = $this->paymentWithGatewayConfig(hostedFields: true);
         $this->paymentRepository->method('findOneByPayPlugPaymentId')->willReturn($payment);
-        $this->hostedFieldsWebhookNotificationHandler->method('treat')->willThrowException(new InvalidNotificationException('boom'));
+        $this->hostedFieldsWebhookNotificationHandler->method('treatReceivedNotification')->willThrowException(new InvalidNotificationException('boom'));
 
         $request = Request::create('/payplug/v2/ipn', 'POST', content: \json_encode(['id' => 'pay_1']));
 
@@ -86,6 +87,26 @@ final class UnifiedApiIpnActionTest extends TestCase
         self::assertSame(200, $response->getStatusCode());
     }
 
+    public function testInvoke_whenTheOperationCannotBeRead_logsAndReturnsServiceUnavailable(): void
+    {
+        $payment = $this->paymentWithGatewayConfig(hostedFields: true);
+        $payment->method('getId')->willReturn(42);
+        $payment->method('getDetails')->willReturn(['hosted_fields_operation_id' => 'op_1']);
+        $this->paymentRepository->method('findOneByPayPlugPaymentId')->willReturn($payment);
+        $this->hostedFieldsWebhookNotificationHandler->method('treatReceivedNotification')->willThrowException(new ApiException('unusable', 0, new \RuntimeException('malformed body')));
+
+        $this->logger->expects(self::once())->method('error')->with(self::anything(), [
+            'sylius_payment_id' => 42,
+            'hosted_fields_operation_id' => 'op_1',
+            'error' => 'unusable',
+            'cause' => 'malformed body',
+        ]);
+
+        $response = $this->action->__invoke(Request::create('/payplug/v2/ipn', 'POST', content: \json_encode(['id' => 'pay_1'])));
+
+        self::assertSame(503, $response->getStatusCode());
+    }
+
     public function testInvoke_forANonUnifiedApiPayment_returnsUnauthorizedWithoutCallingTheWebhookNotificationHandler(): void
     {
         $payment = $this->paymentWithGatewayConfig(hostedFields: false);
@@ -93,7 +114,7 @@ final class UnifiedApiIpnActionTest extends TestCase
 
         $request = Request::create('/payplug/v2/ipn', 'POST', content: \json_encode(['id' => 'pay_1']));
 
-        $this->hostedFieldsWebhookNotificationHandler->expects(self::never())->method('treat');
+        $this->hostedFieldsWebhookNotificationHandler->expects(self::never())->method('treatReceivedNotification');
 
         $response = $this->action->__invoke($request);
 
@@ -137,7 +158,7 @@ final class UnifiedApiIpnActionTest extends TestCase
 
         $request = Request::create('/payplug/v2/ipn', 'POST', content: \json_encode(['id' => 'pay_1', 'execCode' => '0000']));
 
-        $this->hostedFieldsWebhookNotificationHandler->expects(self::once())->method('treat')
+        $this->hostedFieldsWebhookNotificationHandler->expects(self::once())->method('treatReceivedNotification')
             ->with($payment, $request->getContent(), self::isType('array'));
 
         $response = $this->action->__invoke($request);
@@ -180,7 +201,7 @@ final class UnifiedApiIpnActionTest extends TestCase
 
         $request = Request::create('/payplug/v2/ipn', 'POST', content: \json_encode(['id' => 'pay_1']));
 
-        $this->hostedFieldsWebhookNotificationHandler->expects(self::never())->method('treat');
+        $this->hostedFieldsWebhookNotificationHandler->expects(self::never())->method('treatReceivedNotification');
 
         $response = $this->action->__invoke($request);
 

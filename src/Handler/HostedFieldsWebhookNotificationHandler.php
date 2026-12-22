@@ -8,6 +8,7 @@ use PayPlug\SyliusPayPlugPlugin\Upc\AuthorizationDetails;
 use PayPlug\SyliusPayPlugPlugin\Upc\AuthorizationLockKey;
 use PayPlug\SyliusPayPlugPlugin\Upc\AuthorizationWebhookBody;
 use PayPlug\SyliusPayPlugPlugin\Upc\CardDataFromPaymentMethodExtractor;
+use PayPlug\SyliusPayPlugPlugin\Upc\OperationStatusFetcherInterface;
 use PayPlug\SyliusPayPlugPlugin\Upc\PaymentOrderIdResolver;
 use PayPlug\SyliusPayPlugPlugin\Upc\PayplugCardPersister;
 use PayPlug\SyliusPayPlugPlugin\Upc\RefundDetailsLockKey;
@@ -18,6 +19,7 @@ use PayplugUnifiedCore\Contracts\IOrderStateMutator;
 use PayplugUnifiedCore\Contracts\IPaymentRepository;
 use PayplugUnifiedCore\DataValues\OperationData;
 use PayplugUnifiedCore\DataValues\PaymentOutcome;
+use PayplugUnifiedCore\Exceptions\ApiException;
 use PayplugUnifiedCore\Exceptions\InvalidNotificationException;
 use PayplugUnifiedCore\Utilities\Helpers\WebhookNotificationHelper;
 use Psr\Log\LoggerInterface;
@@ -32,12 +34,13 @@ use Sylius\Component\Payment\Model\PaymentMethodInterface;
  *
  * The static, per-account IPN receiver counterpart to NotifyHostedPaymentRequestHandler, which
  * instead resolves its target Payment via a per-request PaymentRequest hash and passes treat() the
- * operation read back from the API. No merchant/account of ours has a way to configure a webhook secret
- * (see WebhookNotificationHelper::verifySignature()), so this handler's orderId/amount
- * cross-check against the resolved Payment is the only remaining protection against a
- * notification — genuine or forged — being applied to the wrong payment.
+ * operation read back from the API.
  *
- * Also called directly by NotifyHostedPaymentRequestHandler and StatusHostedPaymentRequestHandler's
+ * Two entry points: treatReceivedNotification() for a body received from outside, whose payment
+ * outcome is read back from PayPlug first, and treat() for a body already read from PayPlug.
+ * Either way, orderId and amount are cross-checked against the resolved Payment.
+ *
+ * treat() is called directly by NotifyHostedPaymentRequestHandler and StatusHostedPaymentRequestHandler's
  * GET polling fallback (same webhook-shaped payload, fetched instead of received) — the lock below
  * is keyed by operationId rather than by a caller-specific value so all callers serialize against
  * each other: without it, a poll and a genuinely concurrent webhook delivery for the same operation
@@ -63,7 +66,37 @@ class HostedFieldsWebhookNotificationHandler
         private ILock $lock,
         private LoggerInterface $logger,
         private PayplugCardPersister $cardPersister,
+        private OperationStatusFetcherInterface $operationStatusFetcher,
     ) {
+    }
+
+    /**
+     * For a body received from outside: the payment's own outcome is never taken from it, only
+     * from the operation recorded on the payment, read back from PayPlug. Refund and
+     * capture/cancellation confirmations carry their own operation id and are handled from the
+     * received body.
+     *
+     * @param array<string, string> $headers
+     *
+     * @throws InvalidNotificationException if the received notification fails signature
+     *                                       verification or parsing
+     * @throws ApiException if the operation cannot be read back; nothing has been applied
+     */
+    public function treatReceivedNotification(PaymentInterface $payment, string $rawBody, array $headers): void
+    {
+        $method = self::resolveMethod($payment);
+        $operationId = $this->parseNotification($method, $rawBody, $headers)->operationId;
+
+        if (
+            null !== self::findMatchingRefundAmount($payment, $operationId) ||
+            null !== AuthorizationDetails::fromDetails($payment->getDetails())->findOperation($operationId)
+        ) {
+            $this->treat($payment, $rawBody, $headers);
+
+            return;
+        }
+
+        $this->treatRecordedOperation($payment, $method, $headers);
     }
 
     /**
@@ -75,16 +108,7 @@ class HostedFieldsWebhookNotificationHandler
      */
     public function treat(PaymentInterface $payment, string $rawBody, array $headers): void
     {
-        // The shared secret the notification is verified against is stored per gateway config, so
-        // it has to be read from the account this payment was created on — another channel's
-        // header would reject a legitimate webhook (or, worse, accept a foreign one).
-        $method = $payment->getMethod();
-        if (!$method instanceof PaymentMethodInterface) {
-            throw new \LogicException('The payment has no payment method, so no webhook secret can be resolved for it.');
-        }
-
-        $expectedHeader = $this->configurationRepository->forPaymentMethod($method)->get(self::CONFIG_KEY_WEBHOOK_AUTHORIZATION_HEADER) ?? '';
-        $operationData = WebhookNotificationHelper::parse($headers, $rawBody, $expectedHeader);
+        $operationData = $this->parseNotification(self::resolveMethod($payment), $rawBody, $headers);
 
         if (PaymentOutcome::THREE_DS_PENDING === $operationData->outcome) {
             // Not a final outcome — leave the payment as-is and, crucially, do not touch
@@ -127,8 +151,67 @@ class HostedFieldsWebhookNotificationHandler
         $this->applyConfirmation($payment, $rawBody, $operationData, $refundAmount);
     }
 
+    /**
+     * The received headers are passed on to treat() so that a configured secret still verifies.
+     *
+     * @param array<string, string> $headers
+     *
+     * @throws ApiException
+     */
+    private function treatRecordedOperation(
+        PaymentInterface $payment,
+        PaymentMethodInterface $method,
+        array $headers,
+    ): void {
+        $operationId = $payment->getDetails()['hosted_fields_operation_id'] ?? null;
+        if (!\is_string($operationId) || '' === $operationId) {
+            $this->logger->error('[PayPlug][UPC] Webhook notification not applied: no PayPlug operation id is stored on the payment.', [
+                'sylius_payment_id' => $payment->getId(),
+            ]);
+
+            return;
+        }
+
+        $body = $this->operationStatusFetcher->getOperation($operationId, $method)['body'];
+
+        try {
+            $this->treat($payment, $body, $headers);
+        } catch (InvalidNotificationException $exception) {
+            throw new ApiException('The operation read back from PayPlug could not be used.', 0, $exception);
+        }
+    }
+
+    private static function resolveMethod(PaymentInterface $payment): PaymentMethodInterface
+    {
+        $method = $payment->getMethod();
+        if (!$method instanceof PaymentMethodInterface) {
+            throw new \LogicException('The payment has no payment method, so no webhook secret can be resolved for it.');
+        }
+
+        return $method;
+    }
+
+    /**
+     * The shared secret the notification is verified against is stored per gateway config, so it
+     * has to be read from the account this payment was created on — another channel's header would
+     * reject a legitimate webhook (or, worse, accept a foreign one).
+     *
+     * @param array<string, string> $headers
+     *
+     * @throws InvalidNotificationException
+     */
+    private function parseNotification(PaymentMethodInterface $method, string $rawBody, array $headers): OperationData
+    {
+        $expectedHeader = $this->configurationRepository->forPaymentMethod($method)->get(self::CONFIG_KEY_WEBHOOK_AUTHORIZATION_HEADER) ?? '';
+
+        return WebhookNotificationHelper::parse($headers, $rawBody, $expectedHeader);
+    }
+
     // Split out of treat() to keep its own return count within SonarCloud's limit (php:S1142).
     // $refundAmount is non-null when the notification confirms one of the payment's recorded refunds.
+    // A successful one is only tracked: RefundPaymentProcessor created the refund before recording
+    // it, and it listens to the payment's "refund" transition to refund the whole remaining amount,
+    // so applying REFUNDED here would create a second refund.
     private function applyConfirmation(
         PaymentInterface $payment,
         string $rawBody,
@@ -147,7 +230,7 @@ class HostedFieldsWebhookNotificationHandler
 
         if (PaymentOutcome::PAID === $operationData->outcome) {
             $operationData->outcome = PaymentOutcome::REFUNDED;
-            $this->applyLocked($payment, $rawBody, $operationData);
+            $this->applyLocked($payment, $rawBody, $operationData, applyOutcome: false);
 
             return;
         }
@@ -257,9 +340,9 @@ class HostedFieldsWebhookNotificationHandler
     // idempotency, apply" unit, not a fragment that needs to share treat()'s return budget.
     // $applyOutcome false skips the orderStateMutator call while still tracking the notification
     // as treated — used when the resolved $operationData->outcome must not reach the Payment's
-    // own state machine at all (see treatFailedRefund() above); a refund
-    // confirmation never reaches maybeSaveCard() either way, since that only ever runs alongside
-    // a genuine PAID outcome being applied.
+    // own state machine at all: refund, capture and cancellation confirmations, successful or not
+    // (see applyConfirmation(), treatFailedRefund() and treatAuthorizationOperation() above). None
+    // of them reaches maybeSaveCard(), which only runs alongside an outcome being applied.
     private function applyLocked(
         PaymentInterface $payment,
         string $rawBody,
@@ -297,11 +380,10 @@ class HostedFieldsWebhookNotificationHandler
     }
 
     // A 3DS-challenge capture never gets an alias back synchronously (CaptureHostedPaymentRequestHandler
-    // only sees one on a direct, frictionless success) — this webhook, fired once the challenge is
-    // validated, is the only place a 3DS payment's card ever gets saved. The alias/card metadata
-    // itself is already in $rawBody, as paymentMethod.{storedId, card, details}, so no extra API call
-    // is needed here. The operation resource CaptureHostedPaymentRequestHandler fetches separately
-    // carries the alias as paymentMethod.id; CardDataFromPaymentMethodExtractor reads both.
+    // only sees one on a direct, frictionless success) — this handler, reached once the challenge is
+    // validated, is the only place a 3DS payment's card ever gets saved. $rawBody is the operation
+    // read back from PayPlug and already carries the alias and card metadata under paymentMethod,
+    // so no extra API call is needed here.
     private function maybeSaveCard(PaymentInterface $payment, string $rawBody): void
     {
         $details = $payment->getDetails();
@@ -317,7 +399,7 @@ class HostedFieldsWebhookNotificationHandler
         $cardData = CardDataFromPaymentMethodExtractor::extractFromDecoded(\json_decode($rawBody, true));
         $aliasId = $cardData['aliasId'] ?? null;
         if (null === $aliasId) {
-            $this->logger->error('[PayPlug][UPC] Save-card was requested but the webhook notification carried no alias id.', [
+            $this->logger->error('[PayPlug][UPC] Save-card was requested but the operation carried no alias id.', [
                 'sylius_payment_id' => $payment->getId(),
             ]);
 
@@ -343,7 +425,7 @@ class HostedFieldsWebhookNotificationHandler
 
         $expectedOrderId = PaymentOrderIdResolver::resolve($payment->getOrder(), $payment->getId());
         if ($operationData->orderId !== $expectedOrderId || $operationData->amount !== $expectedAmount) {
-            $this->logger->error('[PayPlug][UPC] Hosted Fields webhook notification does not match the payment it was resolved against.', [
+            $this->logger->error('[PayPlug][UPC] Hosted Fields operation does not match the payment it was resolved against.', [
                 'sylius_payment_id' => $payment->getId(),
                 'expected_order_id' => $expectedOrderId,
                 'received_order_id' => $operationData->orderId,

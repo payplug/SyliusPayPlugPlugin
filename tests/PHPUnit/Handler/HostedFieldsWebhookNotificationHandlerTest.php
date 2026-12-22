@@ -8,12 +8,15 @@ use PayPlug\SyliusPayPlugPlugin\Card\CardInserterInterface;
 use PayPlug\SyliusPayPlugPlugin\Entity\Card;
 use PayPlug\SyliusPayPlugPlugin\Handler\HostedFieldsWebhookNotificationHandler;
 use PayPlug\SyliusPayPlugPlugin\Upc\AuthorizationDetails;
+use PayPlug\SyliusPayPlugPlugin\Upc\OperationStatusFetcherInterface;
 use PayPlug\SyliusPayPlugPlugin\Upc\PayplugCardPersister;
 use PayPlug\SyliusPayPlugPlugin\Upc\ScopedConfigurationRepositoryInterface;
 use PayplugUnifiedCore\Contracts\ILock;
 use PayplugUnifiedCore\Contracts\IOrderStateMutator;
 use PayplugUnifiedCore\Contracts\IPaymentRepository;
+use PayplugUnifiedCore\DataValues\OperationData;
 use PayplugUnifiedCore\DataValues\PaymentOutcome;
+use PayplugUnifiedCore\Exceptions\ApiException;
 use PayplugUnifiedCore\Exceptions\InvalidNotificationException;
 use PHPUnit\Framework\MockObject\MockObject;
 use PHPUnit\Framework\TestCase;
@@ -43,6 +46,8 @@ final class HostedFieldsWebhookNotificationHandlerTest extends TestCase
 
     private CardInserterInterface&MockObject $cardInserter;
 
+    private OperationStatusFetcherInterface&MockObject $operationStatusFetcher;
+
     private HostedFieldsWebhookNotificationHandler $handler;
 
     protected function setUp(): void
@@ -58,6 +63,7 @@ final class HostedFieldsWebhookNotificationHandlerTest extends TestCase
         $this->payplugCardFactory = $this->createMock(FactoryInterface::class);
         $this->payplugCardRepository = $this->createMock(RepositoryInterface::class);
         $this->cardInserter = $this->createMock(CardInserterInterface::class);
+        $this->operationStatusFetcher = $this->createMock(OperationStatusFetcherInterface::class);
 
         $this->handler = new HostedFieldsWebhookNotificationHandler(
             $this->paymentRepository,
@@ -66,6 +72,7 @@ final class HostedFieldsWebhookNotificationHandlerTest extends TestCase
             $this->lock,
             $this->logger,
             new PayplugCardPersister($this->payplugCardFactory, $this->payplugCardRepository, $this->cardInserter),
+            $this->operationStatusFetcher,
         );
     }
 
@@ -140,6 +147,7 @@ final class HostedFieldsWebhookNotificationHandlerTest extends TestCase
             $this->lock,
             $this->logger,
             new PayplugCardPersister($this->payplugCardFactory, $this->payplugCardRepository, $this->cardInserter),
+            $this->operationStatusFetcher,
         );
 
         $this->paymentRepository->expects(self::never())->method('isTreated');
@@ -285,11 +293,11 @@ final class HostedFieldsWebhookNotificationHandlerTest extends TestCase
     }
 
     /**
-     * A 3DS-challenge capture never gets an alias back synchronously — this webhook, fired once
+     * A 3DS-challenge capture never gets an alias back synchronously — this handler, reached once
      * the challenge is validated, is the only place a 3DS payment's card ever gets saved. The
-     * alias/card metadata is already in the webhook body itself: same paymentMethod.{id, card,
-     * details} shape as the operation resource CaptureHostedPaymentRequestHandler fetches
-     * separately for a frictionless payment.
+     * alias/card metadata is already in the operation body treat() is given: same
+     * paymentMethod.{id, card, details} shape as the operation resource
+     * CaptureHostedPaymentRequestHandler fetches separately for a frictionless payment.
      */
     public function testTreat_onPaidOutcomeWithSaveCardRequested_persistsANewCard(): void
     {
@@ -464,18 +472,16 @@ final class HostedFieldsWebhookNotificationHandlerTest extends TestCase
      * refund confirmation, not the payment's own outcome — ExecCodeMapper's "0000" => PAID mapping
      * would otherwise misreport a successful refund as the payment being paid. The amount check
      * must use the refund's own recorded amount (500), not the payment's full amount (1000).
+     * RefundPaymentProcessor already created the refund: nothing is left to apply to the payment.
      */
-    public function testTreat_onNotificationMatchingAKnownRefundId_appliesRefundedInsteadOfThePaymentOutcome(): void
+    public function testTreat_onAPartialRefundConfirmation_onlyTracksItAsRefundedWithoutTouchingThePaymentState(): void
     {
         $body = \json_encode(['id' => 'op_refund_1', 'execCode' => '0000', 'orderId' => '42', 'amount' => 500]);
         $details = ['refunds' => [['internal_id' => 77, 'id' => 'op_refund_1', 'amount' => 500]]];
 
         $this->configurationRepository->method('get')->willReturn('Bearer shared-secret');
         $this->paymentRepository->method('isTreated')->with('op_refund_1')->willReturn(false);
-
-        $this->paymentRepository->expects(self::once())->method('save');
-        $this->paymentRepository->expects(self::once())->method('markTreated')->with('op_refund_1');
-        $this->orderStateMutator->expects(self::once())->method('apply')->with('42', PaymentOutcome::REFUNDED);
+        $this->expectOnlyTrackedAsRefunded('op_refund_1');
 
         $this->handler->treat($this->payment(42, 1000, null, $details), $body, ['Authorization' => 'Bearer shared-secret']);
     }
@@ -503,15 +509,14 @@ final class HostedFieldsWebhookNotificationHandlerTest extends TestCase
      * A full UHF refund records its operation id with internal_id: null (RefundPaymentProcessor::
      * processHostedFields() has no Sylius $refundId to attach) — still resolvable and REFUNDED.
      */
-    public function testTreat_onFullRefundNotification_appliesRefundedUsingTheFullRefundAmount(): void
+    public function testTreat_onAFullRefundConfirmation_onlyTracksItAsRefundedWithoutTouchingThePaymentState(): void
     {
         $body = \json_encode(['id' => 'op_refund_full', 'execCode' => '0000', 'orderId' => '42', 'amount' => 1000]);
         $details = ['refunds' => [['internal_id' => null, 'id' => 'op_refund_full', 'amount' => 1000]]];
 
         $this->configurationRepository->method('get')->willReturn('Bearer shared-secret');
         $this->paymentRepository->method('isTreated')->with('op_refund_full')->willReturn(false);
-
-        $this->orderStateMutator->expects(self::once())->method('apply')->with('42', PaymentOutcome::REFUNDED);
+        $this->expectOnlyTrackedAsRefunded('op_refund_full');
 
         $this->handler->treat($this->payment(42, 1000, null, $details), $body, ['Authorization' => 'Bearer shared-secret']);
     }
@@ -531,10 +536,7 @@ final class HostedFieldsWebhookNotificationHandlerTest extends TestCase
 
         $this->configurationRepository->method('get')->willReturn('Bearer shared-secret');
         $this->paymentRepository->method('isTreated')->with('op_refund_unresolved')->willReturn(false);
-
-        $this->paymentRepository->expects(self::once())->method('save');
-        $this->paymentRepository->expects(self::once())->method('markTreated')->with('op_refund_unresolved');
-        $this->orderStateMutator->expects(self::once())->method('apply')->with('42', PaymentOutcome::REFUNDED);
+        $this->expectOnlyTrackedAsRefunded('op_refund_unresolved');
 
         $this->handler->treat($this->payment(42, 1000, null, $details), $body, ['Authorization' => 'Bearer shared-secret']);
     }
@@ -610,6 +612,7 @@ final class HostedFieldsWebhookNotificationHandlerTest extends TestCase
             $this->lock,
             $this->logger,
             new PayplugCardPersister($this->payplugCardFactory, $this->payplugCardRepository, $this->cardInserter),
+            $this->operationStatusFetcher,
         );
 
         $this->handler->treat($this->payment(42, 1000, null, $details), $body, ['Authorization' => 'Bearer shared-secret']);
@@ -647,6 +650,7 @@ final class HostedFieldsWebhookNotificationHandlerTest extends TestCase
             $this->lock,
             $this->logger,
             new PayplugCardPersister($this->payplugCardFactory, $this->payplugCardRepository, $this->cardInserter),
+            $this->operationStatusFetcher,
         );
 
         $payment = $this->payment(42, 1000, null, $details);
@@ -740,5 +744,208 @@ final class HostedFieldsWebhookNotificationHandlerTest extends TestCase
         ));
 
         $this->handler->treat($payment, (string) $body, []);
+    }
+
+    public function testTreatReceivedNotification_readsTheStoredOperationIdNotTheNotificationOne(): void
+    {
+        $method = $this->createMock(PaymentMethodInterface::class);
+        $payment = $this->payment(details: ['hosted_fields_payment_id' => 'pay_1', 'hosted_fields_operation_id' => 'op_1'], method: $method);
+
+        $this->operationStatusFetcher->expects(self::once())->method('getOperation')
+            ->with('op_1', $method)
+            ->willReturn(['status' => 200, 'body' => self::operation('op_1', '0000')]);
+        $this->orderStateMutator->expects(self::once())->method('apply')->with('42', PaymentOutcome::PAID);
+        $this->paymentRepository->expects(self::once())->method('markTreated')->with('op_1');
+
+        $this->handler->treatReceivedNotification($payment, self::operation('pay_1', '4001'), []);
+    }
+
+    public function testTreatReceivedNotification_whenTheReadFails_appliesNothingAndThrows(): void
+    {
+        $this->operationStatusFetcher->method('getOperation')->willThrowException(new ApiException('timeout'));
+        $this->expectNothingApplied();
+
+        $this->expectException(ApiException::class);
+        $this->expectExceptionMessage('timeout');
+
+        $this->handler->treatReceivedNotification($this->paymentWithStoredOperation(), self::operation('op_1', '0000'), []);
+    }
+
+    public function testTreatReceivedNotification_whenTheReadBodyIsUnusable_appliesNothingAndThrowsAnApiException(): void
+    {
+        $this->operationReadBackIs('{}');
+        $this->expectNothingApplied();
+
+        $this->expectException(ApiException::class);
+
+        $this->handler->treatReceivedNotification($this->paymentWithStoredOperation(), self::operation('op_1', '0000'), []);
+    }
+
+    /** @return iterable<string, array{mixed[]}> */
+    public static function detailsWithoutAnOperationId(): iterable
+    {
+        yield 'missing' => [['hosted_fields_payment_id' => 'pay_1']];
+        yield 'empty' => [['hosted_fields_payment_id' => 'pay_1', 'hosted_fields_operation_id' => '']];
+    }
+
+    /**
+     * @dataProvider detailsWithoutAnOperationId
+     *
+     * @param mixed[] $details
+     */
+    public function testTreatReceivedNotification_withoutAStoredOperationId_logsAndAppliesNothing(array $details): void
+    {
+        $this->operationStatusFetcher->expects(self::never())->method('getOperation');
+        $this->expectNothingApplied();
+        $this->logger->expects(self::once())->method('error')->with(self::anything(), ['sylius_payment_id' => 42]);
+
+        $this->handler->treatReceivedNotification($this->payment(details: $details), self::operation('pay_1', '0000'), []);
+    }
+
+    public function testTreatReceivedNotification_whenTheReadIsStillPending_leavesTheOperationUntreated(): void
+    {
+        $this->operationReadBackIs(self::operation('op_1', '0001'));
+        $this->expectNothingApplied();
+
+        $this->handler->treatReceivedNotification($this->paymentWithStoredOperation(), self::operation('op_1', '0000'), []);
+    }
+
+    public function testTreatReceivedNotification_whenTheReadDoesNotMatchThePayment_logsAndAppliesNothing(): void
+    {
+        $this->operationReadBackIs(self::operation('op_1', '0000', 999));
+        $this->expectNothingApplied();
+        $this->logger->expects(self::once())->method('error');
+
+        $this->handler->treatReceivedNotification($this->paymentWithStoredOperation(), self::operation('op_1', '0000'), []);
+    }
+
+    public function testTreatReceivedNotification_whenTheOperationIsAlreadyTreated_doesNotReapply(): void
+    {
+        $this->operationReadBackIs(self::operation('op_1', '0000'));
+        $this->paymentRepository->method('isTreated')->with('op_1')->willReturn(true);
+        $this->expectNothingApplied();
+
+        $this->handler->treatReceivedNotification($this->paymentWithStoredOperation(), self::operation('op_1', '0000'), []);
+    }
+
+    public function testTreatReceivedNotification_onARefundConfirmation_doesNotReadTheApi(): void
+    {
+        $payment = $this->paymentWithStoredOperation(['refunds' => [['internal_id' => 77, 'id' => 'op_refund_1', 'amount' => 500]]]);
+
+        $this->operationStatusFetcher->expects(self::never())->method('getOperation');
+        $this->expectOnlyTrackedAsRefunded('op_refund_1');
+
+        $this->handler->treatReceivedNotification($payment, self::operation('op_refund_1', '0000', 500), []);
+    }
+
+    public function testTreatReceivedNotification_onACaptureConfirmation_doesNotReadTheApi(): void
+    {
+        $payment = $this->paymentWithStoredOperation([
+            AuthorizationDetails::DEFERRED => true,
+            AuthorizationDetails::AUTHORIZED_AMOUNT => 1000,
+            AuthorizationDetails::CAPTURES => [['id' => 'op_c1', 'amount' => 300]],
+        ]);
+
+        $this->operationStatusFetcher->expects(self::never())->method('getOperation');
+        $this->orderStateMutator->expects(self::never())->method('apply');
+        $this->paymentRepository->expects(self::once())->method('markTreated')->with('op_c1');
+
+        $this->handler->treatReceivedNotification($payment, self::operation('op_c1', '0000', 300), []);
+    }
+
+    public function testTreatReceivedNotification_savesTheCardOfTheOperationReadBack(): void
+    {
+        $payment = $this->payment(
+            details: ['hosted_fields_operation_id' => 'op_1', 'hosted_fields_save_card' => true],
+            customer: $this->createMock(CustomerInterface::class),
+            orderNumber: '42',
+        );
+        $this->operationReadBackIs(self::operation('op_1', '0000', extra: ['paymentMethod' => ['storedId' => 'card_read']]));
+
+        $card = new Card();
+        $this->payplugCardFactory->method('createNew')->willReturn($card);
+        $this->cardInserter->expects(self::once())->method('insertIfAbsent')->with($card)->willReturn(true);
+
+        $this->handler->treatReceivedNotification(
+            $payment,
+            self::operation('op_1', '0000', extra: ['paymentMethod' => ['storedId' => 'card_received']]),
+            [],
+        );
+
+        self::assertSame('card_read', $card->getExternalId());
+    }
+
+    public function testTreatReceivedNotification_onADeferredPayment_takesTheCaptureDeadlineFromTheOperationReadBack(): void
+    {
+        $payment = $this->paymentWithStoredOperation([
+            AuthorizationDetails::DEFERRED => true,
+            AuthorizationDetails::AUTHORIZED_AMOUNT => 1000,
+        ]);
+        $this->operationReadBackIs(self::operation('op_1', '0000', extra: ['maxCaptureDate' => '2026-10-01T12:00:00+00:00']));
+
+        $this->orderStateMutator->expects(self::once())->method('apply')->with('42', PaymentOutcome::AUTHORIZED);
+        $payment->expects(self::once())->method('setDetails')->with(self::callback(
+            static fn (array $details): bool => '2026-10-01T12:00:00+00:00' === $details[AuthorizationDetails::MAX_CAPTURE_DATE],
+        ));
+
+        $this->handler->treatReceivedNotification(
+            $payment,
+            self::operation('op_1', '0000', extra: ['maxCaptureDate' => '2099-01-01T00:00:00+00:00']),
+            [],
+        );
+    }
+
+    public function testTreatReceivedNotification_whenTheReceivedHeadersDoNotMatchTheSecret_throwsWithoutReadingTheApi(): void
+    {
+        $this->configurationRepository->method('get')->willReturn('Bearer shared-secret');
+        $this->operationStatusFetcher->expects(self::never())->method('getOperation');
+        $this->expectNothingApplied();
+
+        $this->expectException(InvalidNotificationException::class);
+
+        $this->handler->treatReceivedNotification($this->paymentWithStoredOperation(), self::operation('op_1', '0000'), ['Authorization' => 'Bearer other']);
+    }
+
+    public function testTreatReceivedNotification_whenTheReceivedHeadersMatchTheSecret_appliesTheOperationReadBack(): void
+    {
+        $this->configurationRepository->method('get')->willReturn('Bearer shared-secret');
+        $this->operationReadBackIs(self::operation('op_1', '0000'));
+        $this->orderStateMutator->expects(self::once())->method('apply')->with('42', PaymentOutcome::PAID);
+
+        $this->handler->treatReceivedNotification($this->paymentWithStoredOperation(), self::operation('op_1', '0000'), ['Authorization' => 'Bearer shared-secret']);
+    }
+
+    /** @param mixed[] $details */
+    private function paymentWithStoredOperation(array $details = []): PaymentInterface&MockObject
+    {
+        return $this->payment(details: ['hosted_fields_operation_id' => 'op_1', ...$details]);
+    }
+
+    private function operationReadBackIs(string $body): void
+    {
+        $this->operationStatusFetcher->expects(self::once())->method('getOperation')->willReturn(['status' => 200, 'body' => $body]);
+    }
+
+    private function expectNothingApplied(): void
+    {
+        $this->paymentRepository->expects(self::never())->method('save');
+        $this->paymentRepository->expects(self::never())->method('markTreated');
+        $this->orderStateMutator->expects(self::never())->method('apply');
+    }
+
+    private function expectOnlyTrackedAsRefunded(string $operationId): void
+    {
+        $this->paymentRepository->expects(self::once())->method('save')->with(self::callback(
+            static fn (OperationData $operationData): bool => $operationId === $operationData->operationId &&
+                PaymentOutcome::REFUNDED === $operationData->outcome,
+        ));
+        $this->paymentRepository->expects(self::once())->method('markTreated')->with($operationId);
+        $this->orderStateMutator->expects(self::never())->method('apply');
+    }
+
+    /** @param mixed[] $extra */
+    private static function operation(string $id, string $execCode, int $amount = 1000, array $extra = []): string
+    {
+        return (string) \json_encode(['id' => $id, 'execCode' => $execCode, 'orderId' => '42', 'amount' => $amount, ...$extra]);
     }
 }
