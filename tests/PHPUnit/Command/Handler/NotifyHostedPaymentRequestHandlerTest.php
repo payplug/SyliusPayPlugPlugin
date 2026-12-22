@@ -4,38 +4,51 @@ declare(strict_types=1);
 
 namespace Tests\PayPlug\SyliusPayPlugPlugin\PHPUnit\Command\Handler;
 
+use PayPlug\SyliusPayPlugPlugin\Card\CardInserterInterface;
 use PayPlug\SyliusPayPlugPlugin\Command\Handler\NotifyHostedPaymentRequestHandler;
 use PayPlug\SyliusPayPlugPlugin\Command\NotifyHostedPaymentRequest;
+use PayPlug\SyliusPayPlugPlugin\Handler\HostedFieldsWebhookNotificationHandler;
+use PayPlug\SyliusPayPlugPlugin\Upc\AuthorizationDetails;
+use PayPlug\SyliusPayPlugPlugin\Upc\OperationStatusFetcherInterface;
+use PayPlug\SyliusPayPlugPlugin\Upc\PayplugCardPersister;
 use PayPlug\SyliusPayPlugPlugin\Upc\ScopedConfigurationRepositoryInterface;
 use PayplugUnifiedCore\Contracts\ILock;
 use PayplugUnifiedCore\Contracts\IOrderStateMutator;
 use PayplugUnifiedCore\Contracts\IPaymentRepository;
 use PayplugUnifiedCore\DataValues\PaymentOutcome;
+use PayplugUnifiedCore\Exceptions\ApiException;
 use PHPUnit\Framework\MockObject\MockObject;
 use PHPUnit\Framework\TestCase;
 use Psr\Log\LoggerInterface;
 use Sylius\Abstraction\StateMachine\StateMachineInterface;
 use Sylius\Bundle\PaymentBundle\Provider\PaymentRequestProviderInterface;
-use Sylius\Component\Payment\Model\PaymentInterface;
-use Sylius\Component\Payment\Model\PaymentMethodInterface;
+use Sylius\Component\Core\Model\OrderInterface;
+use Sylius\Component\Core\Model\PaymentInterface;
+use Sylius\Component\Core\Model\PaymentMethodInterface;
 use Sylius\Component\Payment\Model\PaymentRequestInterface;
 use Sylius\Component\Payment\PaymentRequestTransitions;
+use Sylius\Component\Resource\Factory\FactoryInterface;
+use Sylius\Component\Resource\Repository\RepositoryInterface;
 
 final class NotifyHostedPaymentRequestHandlerTest extends TestCase
 {
+    private const STORED_OPERATION_ID = 'op_real';
+
+    private const ORDER_NUMBER = '000000042';
+
     private PaymentRequestProviderInterface&MockObject $paymentRequestProvider;
 
     private StateMachineInterface&MockObject $stateMachine;
 
-    private ILock&MockObject $lock;
+    private OperationStatusFetcherInterface&MockObject $operationStatusFetcher;
 
     private IPaymentRepository&MockObject $paymentRepository;
 
     private IOrderStateMutator&MockObject $orderStateMutator;
 
-    private ScopedConfigurationRepositoryInterface&MockObject $configurationRepository;
-
     private LoggerInterface&MockObject $logger;
+
+    private PaymentMethodInterface&MockObject $method;
 
     private NotifyHostedPaymentRequestHandler $handler;
 
@@ -43,180 +56,256 @@ final class NotifyHostedPaymentRequestHandlerTest extends TestCase
     {
         $this->paymentRequestProvider = $this->createMock(PaymentRequestProviderInterface::class);
         $this->stateMachine = $this->createMock(StateMachineInterface::class);
-        $this->lock = $this->createMock(ILock::class);
+        $this->operationStatusFetcher = $this->createMock(OperationStatusFetcherInterface::class);
         $this->paymentRepository = $this->createMock(IPaymentRepository::class);
         $this->orderStateMutator = $this->createMock(IOrderStateMutator::class);
-        $this->configurationRepository = $this->createMock(ScopedConfigurationRepositoryInterface::class);
-        // The handler scopes before reading; these tests stub one account, so it scopes to itself.
-        $this->configurationRepository->method('forPaymentMethod')->willReturnSelf();
         $this->logger = $this->createMock(LoggerInterface::class);
+        $this->method = $this->createMock(PaymentMethodInterface::class);
+
+        $configurationRepository = $this->createMock(ScopedConfigurationRepositoryInterface::class);
+        $configurationRepository->method('forPaymentMethod')->willReturnSelf();
+        $lock = $this->createMock(ILock::class);
+        $lock->method('acquire')->willReturn(true);
+
+        $webhookNotificationHandler = new HostedFieldsWebhookNotificationHandler(
+            $this->paymentRepository,
+            $this->orderStateMutator,
+            $configurationRepository,
+            $lock,
+            $this->createMock(LoggerInterface::class),
+            new PayplugCardPersister(
+                $this->createMock(FactoryInterface::class),
+                $this->createMock(RepositoryInterface::class),
+                $this->createMock(CardInserterInterface::class),
+            ),
+        );
 
         $this->handler = new NotifyHostedPaymentRequestHandler(
             $this->paymentRequestProvider,
             $this->stateMachine,
-            $this->lock,
-            $this->paymentRepository,
-            $this->orderStateMutator,
-            $this->configurationRepository,
+            $this->operationStatusFetcher,
+            $webhookNotificationHandler,
             $this->logger,
         );
     }
 
-    private function paymentRequestWithPayload(
-        array $httpRequest,
-        int $paymentId = 42,
-        int $paymentAmount = 1000,
-    ): PaymentRequestInterface&MockObject
-    {
+    /** @param mixed[] $details */
+    private function paymentRequest(
+        array $details = ['hosted_fields_operation_id' => self::STORED_OPERATION_ID],
+        string $receivedBody = '{}',
+        bool $withMethod = true,
+    ): PaymentRequestInterface&MockObject {
+        $order = $this->createMock(OrderInterface::class);
+        $order->method('getNumber')->willReturn(self::ORDER_NUMBER);
+
         $payment = $this->createMock(PaymentInterface::class);
-        $payment->method('getId')->willReturn($paymentId);
-        $payment->method('getAmount')->willReturn($paymentAmount);
-        // The handler resolves the webhook secret from the payment's own method's gateway config.
-        $payment->method('getMethod')->willReturn($this->createMock(PaymentMethodInterface::class));
+        $payment->method('getId')->willReturn(42);
+        $payment->method('getAmount')->willReturn(1000);
+        $payment->method('getOrder')->willReturn($order);
+        $payment->method('getDetails')->willReturn($details);
+        $payment->method('getMethod')->willReturn($withMethod ? $this->method : null);
 
         $paymentRequest = $this->createMock(PaymentRequestInterface::class);
-        $paymentRequest->method('getPayload')->willReturn(['http_request' => $httpRequest]);
+        $paymentRequest->method('getPayload')->willReturn([
+            'http_request' => ['content' => $receivedBody, 'headers' => []],
+        ]);
         $paymentRequest->method('getPayment')->willReturn($payment);
         $this->paymentRequestProvider->method('provide')->willReturn($paymentRequest);
 
         return $paymentRequest;
     }
 
-    public function testInvoke_onValidNotification_savesTreatsAndAppliesTheOutcome(): void
-    {
-        $body = \json_encode(['id' => 'op_123', 'execCode' => '0000', 'orderId' => '42', 'amount' => 1000]);
-        $paymentRequest = $this->paymentRequestWithPayload([
-            'content' => $body,
-            'headers' => ['Authorization' => ['Bearer shared-secret']],
+    private static function operationBody(
+        string $execCode,
+        string $orderId = self::ORDER_NUMBER,
+        int $amount = 1000,
+    ): string {
+        return (string) \json_encode([
+            'id' => self::STORED_OPERATION_ID,
+            'execCode' => $execCode,
+            'orderId' => $orderId,
+            'amount' => $amount,
         ]);
+    }
 
-        $this->configurationRepository->method('get')->with('payplug_webhook_authorization_header')->willReturn('Bearer shared-secret');
-        $this->lock->method('acquire')->willReturn(true);
-        $this->paymentRepository->method('isTreated')->with('op_123')->willReturn(false);
+    private function fetcherReturns(string $body): void
+    {
+        $this->operationStatusFetcher->expects(self::once())->method('getOperation')
+            ->with(self::STORED_OPERATION_ID, $this->method)
+            ->willReturn(['status' => 200, 'body' => $body]);
+    }
 
-        $this->paymentRepository->expects(self::once())->method('save');
-        $this->paymentRepository->expects(self::once())->method('markTreated')->with('op_123');
-        $this->orderStateMutator->expects(self::once())->method('apply')->with('42', PaymentOutcome::PAID);
-        $this->lock->expects(self::once())->method('release');
+    private function expectTransition(PaymentRequestInterface $paymentRequest, string $transition): void
+    {
         $this->stateMachine->expects(self::once())->method('apply')
-            ->with($paymentRequest, PaymentRequestTransitions::GRAPH, PaymentRequestTransitions::TRANSITION_COMPLETE);
-
-        $this->handler->__invoke(new NotifyHostedPaymentRequest(null));
+            ->with($paymentRequest, PaymentRequestTransitions::GRAPH, $transition);
     }
 
-    public function testInvoke_onPendingThreeDsOutcome_doesNothingAndReleasesTheLock(): void
+    private function expectNoPaymentStateChange(): void
     {
-        $body = \json_encode(['id' => 'op_123', 'execCode' => '0001', 'orderId' => '42', 'amount' => 1000]);
-        $this->paymentRequestWithPayload([
-            'content' => $body,
-            'headers' => ['Authorization' => ['Bearer shared-secret']],
-        ]);
-
-        $this->configurationRepository->method('get')->willReturn('Bearer shared-secret');
-        $this->lock->method('acquire')->willReturn(true);
-
-        $this->paymentRepository->expects(self::never())->method('isTreated');
-        $this->paymentRepository->expects(self::never())->method('save');
         $this->orderStateMutator->expects(self::never())->method('apply');
-        $this->lock->expects(self::once())->method('release');
-        $this->stateMachine->expects(self::never())->method('apply');
-
-        $this->handler->__invoke(new NotifyHostedPaymentRequest(null));
-    }
-
-    public function testInvoke_whenLockIsHeld_releasesNothingAndCompletesWithoutApplying(): void
-    {
-        $paymentRequest = $this->paymentRequestWithPayload(['content' => '{}', 'headers' => []]);
-        $this->lock->method('acquire')->willReturn(false);
-
-        $this->paymentRepository->expects(self::never())->method('save');
-        $this->orderStateMutator->expects(self::never())->method('apply');
-        $this->stateMachine->expects(self::once())->method('apply')
-            ->with($paymentRequest, PaymentRequestTransitions::GRAPH, PaymentRequestTransitions::TRANSITION_COMPLETE);
-
-        $this->handler->__invoke(new NotifyHostedPaymentRequest(null));
-    }
-
-    public function testInvoke_whenAlreadyTreated_isIdempotentAndDoesNotReapply(): void
-    {
-        $body = \json_encode(['id' => 'op_123', 'execCode' => '0000', 'orderId' => '42', 'amount' => 1000]);
-        $this->paymentRequestWithPayload([
-            'content' => $body,
-            'headers' => ['Authorization' => ['Bearer shared-secret']],
-        ]);
-
-        $this->configurationRepository->method('get')->willReturn('Bearer shared-secret');
-        $this->lock->method('acquire')->willReturn(true);
-        $this->paymentRepository->method('isTreated')->with('op_123')->willReturn(true);
-
-        $this->paymentRepository->expects(self::never())->method('save');
-        $this->orderStateMutator->expects(self::never())->method('apply');
-        $this->lock->expects(self::once())->method('release');
-
-        $this->handler->__invoke(new NotifyHostedPaymentRequest(null));
-    }
-
-    public function testInvoke_whenOrderIdDoesNotMatchThePaymentRequestsOwnPayment_failsWithoutApplyingTheOutcome(): void
-    {
-        // The webhook body claims to be about order/payment "999", but the notify hash this
-        // request arrived on belongs to a PaymentRequest whose own payment id is 42. Applying the
-        // outcome here would mutate the wrong payment.
-        $body = \json_encode(['id' => 'op_123', 'execCode' => '0000', 'orderId' => '999', 'amount' => 1000]);
-        $paymentRequest = $this->paymentRequestWithPayload([
-            'content' => $body,
-            'headers' => ['Authorization' => ['Bearer shared-secret']],
-        ], 42, 1000);
-
-        $this->configurationRepository->method('get')->willReturn('Bearer shared-secret');
-        $this->lock->method('acquire')->willReturn(true);
-
         $this->paymentRepository->expects(self::never())->method('save');
         $this->paymentRepository->expects(self::never())->method('markTreated');
-        $this->orderStateMutator->expects(self::never())->method('apply');
-        $this->logger->expects(self::once())->method('error');
-        $this->lock->expects(self::once())->method('release');
-        $paymentRequest->expects(self::once())->method('setResponseData');
-        $this->stateMachine->expects(self::once())->method('apply')
-            ->with($paymentRequest, PaymentRequestTransitions::GRAPH, PaymentRequestTransitions::TRANSITION_FAIL);
+    }
+
+    /** @return iterable<string, array{string}> */
+    public static function receivedOrderIds(): iterable
+    {
+        yield 'order number' => [self::ORDER_NUMBER];
+        yield 'payment id' => ['42'];
+    }
+
+    /** @dataProvider receivedOrderIds */
+    public function testInvoke_whenTheFetchedOperationIsRefused_marksThePaymentFailed(string $receivedOrderId): void
+    {
+        $receivedBody = (string) \json_encode(['id' => 'op_other', 'execCode' => '0000', 'orderId' => $receivedOrderId, 'amount' => 1000]);
+        $paymentRequest = $this->paymentRequest(receivedBody: $receivedBody);
+        $this->fetcherReturns(self::operationBody('4001'));
+
+        $this->orderStateMutator->expects(self::once())->method('apply')->with('42', PaymentOutcome::FAILED);
+        $this->paymentRepository->expects(self::once())->method('markTreated')->with(self::STORED_OPERATION_ID);
+        $this->expectTransition($paymentRequest, PaymentRequestTransitions::TRANSITION_COMPLETE);
 
         $this->handler->__invoke(new NotifyHostedPaymentRequest(null));
     }
 
-    public function testInvoke_whenAmountDoesNotMatchThePaymentRequestsOwnPayment_failsWithoutApplyingTheOutcome(): void
+    /** @dataProvider receivedOrderIds */
+    public function testInvoke_whenTheFetchedOperationIsPending_leavesThePaymentUntouched(string $receivedOrderId): void
     {
-        $body = \json_encode(['id' => 'op_123', 'execCode' => '0000', 'orderId' => '42', 'amount' => 500]);
-        $paymentRequest = $this->paymentRequestWithPayload([
-            'content' => $body,
-            'headers' => ['Authorization' => ['Bearer shared-secret']],
-        ], 42, 1000);
+        $receivedBody = (string) \json_encode(['id' => self::STORED_OPERATION_ID, 'execCode' => '0000', 'orderId' => $receivedOrderId, 'amount' => 1000]);
+        $paymentRequest = $this->paymentRequest(receivedBody: $receivedBody);
+        $this->fetcherReturns(self::operationBody('0001'));
 
-        $this->configurationRepository->method('get')->willReturn('Bearer shared-secret');
-        $this->lock->method('acquire')->willReturn(true);
-
-        $this->paymentRepository->expects(self::never())->method('save');
-        $this->orderStateMutator->expects(self::never())->method('apply');
-        $this->logger->expects(self::once())->method('error');
-        $this->lock->expects(self::once())->method('release');
-        $this->stateMachine->expects(self::once())->method('apply')
-            ->with($paymentRequest, PaymentRequestTransitions::GRAPH, PaymentRequestTransitions::TRANSITION_FAIL);
+        $this->expectNoPaymentStateChange();
+        $this->paymentRepository->expects(self::never())->method('isTreated');
+        $this->expectTransition($paymentRequest, PaymentRequestTransitions::TRANSITION_COMPLETE);
 
         $this->handler->__invoke(new NotifyHostedPaymentRequest(null));
     }
 
-    public function testInvoke_onInvalidSignature_logsReleasesTheLockAndFailsThePaymentRequest(): void
+    public function testInvoke_whenTheFetchedOperationIsPaid_marksThePaymentPaid(): void
     {
-        $paymentRequest = $this->paymentRequestWithPayload([
-            'content' => '{}',
-            'headers' => ['Authorization' => ['Bearer wrong-secret']],
+        $paymentRequest = $this->paymentRequest();
+        $this->fetcherReturns(self::operationBody('0000'));
+        $this->paymentRepository->method('isTreated')->with(self::STORED_OPERATION_ID)->willReturn(false);
+
+        $this->paymentRepository->expects(self::once())->method('save');
+        $this->orderStateMutator->expects(self::once())->method('apply')->with('42', PaymentOutcome::PAID);
+        $this->paymentRepository->expects(self::once())->method('markTreated')->with(self::STORED_OPERATION_ID);
+        $this->expectTransition($paymentRequest, PaymentRequestTransitions::TRANSITION_COMPLETE);
+
+        $this->handler->__invoke(new NotifyHostedPaymentRequest(null));
+    }
+
+    public function testInvoke_whenTheFetchedOperationConfirmsADeferredCapturePayment_marksItAuthorized(): void
+    {
+        $paymentRequest = $this->paymentRequest([
+            'hosted_fields_operation_id' => self::STORED_OPERATION_ID,
+            AuthorizationDetails::DEFERRED => true,
         ]);
+        $this->fetcherReturns(self::operationBody('0000'));
 
-        $this->configurationRepository->method('get')->willReturn('Bearer shared-secret');
-        $this->lock->method('acquire')->willReturn(true);
+        $this->orderStateMutator->expects(self::once())->method('apply')->with('42', PaymentOutcome::AUTHORIZED);
+        $this->expectTransition($paymentRequest, PaymentRequestTransitions::TRANSITION_COMPLETE);
 
+        $this->handler->__invoke(new NotifyHostedPaymentRequest(null));
+    }
+
+    public function testInvoke_whenTheFetchedOperationIsAlreadyTreated_doesNotReapplyIt(): void
+    {
+        $paymentRequest = $this->paymentRequest();
+        $this->fetcherReturns(self::operationBody('0000'));
+        $this->paymentRepository->method('isTreated')->with(self::STORED_OPERATION_ID)->willReturn(true);
+
+        $this->expectNoPaymentStateChange();
+        $this->expectTransition($paymentRequest, PaymentRequestTransitions::TRANSITION_COMPLETE);
+
+        $this->handler->__invoke(new NotifyHostedPaymentRequest(null));
+    }
+
+    public function testInvoke_whenTheFetchedOrderIdDoesNotMatchThePayment_leavesThePaymentUntouched(): void
+    {
+        $paymentRequest = $this->paymentRequest();
+        $this->fetcherReturns(self::operationBody('0000', orderId: '42'));
+
+        $this->expectNoPaymentStateChange();
+        $this->expectTransition($paymentRequest, PaymentRequestTransitions::TRANSITION_COMPLETE);
+
+        $this->handler->__invoke(new NotifyHostedPaymentRequest(null));
+    }
+
+    public function testInvoke_whenTheFetchedAmountDoesNotMatchThePayment_leavesThePaymentUntouched(): void
+    {
+        $paymentRequest = $this->paymentRequest();
+        $this->fetcherReturns(self::operationBody('0000', amount: 999));
+
+        $this->expectNoPaymentStateChange();
+        $this->expectTransition($paymentRequest, PaymentRequestTransitions::TRANSITION_COMPLETE);
+
+        $this->handler->__invoke(new NotifyHostedPaymentRequest(null));
+    }
+
+    public function testInvoke_whenTheOperationCannotBeFetched_failsTheRequestWithoutChangingThePayment(): void
+    {
+        $paymentRequest = $this->paymentRequest();
+        $this->operationStatusFetcher->method('getOperation')->willThrowException(new ApiException('timeout'));
+
+        $this->expectNoPaymentStateChange();
         $this->logger->expects(self::once())->method('error');
-        $this->lock->expects(self::once())->method('release');
-        $this->stateMachine->expects(self::once())->method('apply')
-            ->with($paymentRequest, PaymentRequestTransitions::GRAPH, PaymentRequestTransitions::TRANSITION_FAIL);
+        $paymentRequest->expects(self::once())->method('setResponseData')->with(self::arrayHasKey('error'));
+        $this->expectTransition($paymentRequest, PaymentRequestTransitions::TRANSITION_FAIL);
+
+        $this->handler->__invoke(new NotifyHostedPaymentRequest(null));
+    }
+
+    public function testInvoke_whenTheFetchedBodyIsMalformed_failsTheRequestWithoutChangingThePayment(): void
+    {
+        $paymentRequest = $this->paymentRequest();
+        $this->fetcherReturns('not json');
+
+        $this->expectNoPaymentStateChange();
+        $this->logger->expects(self::once())->method('error');
+        $paymentRequest->expects(self::once())->method('setResponseData')->with(self::arrayHasKey('error'));
+        $this->expectTransition($paymentRequest, PaymentRequestTransitions::TRANSITION_FAIL);
+
+        $this->handler->__invoke(new NotifyHostedPaymentRequest(null));
+    }
+
+    /** @return iterable<string, array{mixed[]}> */
+    public static function detailsWithoutUsableOperationId(): iterable
+    {
+        yield 'missing' => [[]];
+        yield 'empty' => [['hosted_fields_operation_id' => '']];
+        yield 'not a string' => [['hosted_fields_operation_id' => 123]];
+    }
+
+    /**
+     * @dataProvider detailsWithoutUsableOperationId
+     *
+     * @param mixed[] $details
+     */
+    public function testInvoke_whenNoOperationIdIsStored_failsTheRequestWithoutFetching(array $details): void
+    {
+        $receivedBody = (string) \json_encode(['id' => 'op_other', 'execCode' => '0000', 'orderId' => self::ORDER_NUMBER, 'amount' => 1000]);
+        $paymentRequest = $this->paymentRequest($details, $receivedBody);
+
+        $this->operationStatusFetcher->expects(self::never())->method('getOperation');
+        $this->expectNoPaymentStateChange();
+        $this->logger->expects(self::once())->method('error');
+        $paymentRequest->expects(self::once())->method('setResponseData')->with(self::arrayHasKey('error'));
+        $this->expectTransition($paymentRequest, PaymentRequestTransitions::TRANSITION_FAIL);
+
+        $this->handler->__invoke(new NotifyHostedPaymentRequest(null));
+    }
+
+    public function testInvoke_whenThePaymentHasNoMethod_throwsWithoutFetching(): void
+    {
+        $this->paymentRequest(withMethod: false);
+
+        $this->operationStatusFetcher->expects(self::never())->method('getOperation');
+        $this->stateMachine->expects(self::never())->method('apply');
+
+        $this->expectException(\LogicException::class);
 
         $this->handler->__invoke(new NotifyHostedPaymentRequest(null));
     }

@@ -42,8 +42,8 @@ final class SyliusOrderStateMutator implements IOrderStateMutator
             // THREE_DS_PENDING is not applied as a state transition here: it's not a final
             // outcome, so there is nothing to transition to yet — the payment simply stays
             // "processing" until a real outcome arrives. The three async notification call sites
-            // (HostedFieldsWebhookNotificationHandler::treat(), NotifyHostedPaymentRequestHandler,
-            // and StatusHostedPaymentRequestHandler via delegation to treat()) already guard
+            // (HostedFieldsWebhookNotificationHandler::treat(), NotifyHostedPaymentRequestHandler
+            // and StatusHostedPaymentRequestHandler, both via delegation to treat()) already guard
             // against THREE_DS_PENDING before ever reaching this mutator; this arm is the
             // defensive backstop for the one caller that doesn't (CaptureHostedPaymentRequestHandler's
             // synchronous branch, which passes ExecCodeMapper::toPaymentOutcome() straight through).
