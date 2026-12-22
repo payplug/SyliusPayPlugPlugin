@@ -37,8 +37,9 @@ final class SyliusOrderStateMutator implements IOrderStateMutator
         $transition = match ($outcome) {
             PaymentOutcome::PAID, PaymentOutcome::CAPTURE_REQUIRED => PaymentTransitions::TRANSITION_COMPLETE,
             PaymentOutcome::AUTHORIZED => PaymentTransitions::TRANSITION_AUTHORIZE,
-            PaymentOutcome::REFUNDED => PaymentTransitions::TRANSITION_REFUND,
             PaymentOutcome::FAILED => PaymentTransitions::TRANSITION_FAIL,
+            // REFUNDED is deliberately not applied: the "refund" transition makes RefundPaymentProcessor
+            // create a refund, while this outcome only reports one that already exists.
             // THREE_DS_PENDING is not applied as a state transition here: it's not a final
             // outcome, so there is nothing to transition to yet — the payment simply stays
             // "processing" until a real outcome arrives. The three async notification call sites
@@ -51,6 +52,13 @@ final class SyliusOrderStateMutator implements IOrderStateMutator
         };
 
         if (null === $transition) {
+            if (PaymentOutcome::REFUNDED === $outcome) {
+                $this->logger->debug('[PayPlug][UPC] Refunded outcome not applied to the payment state.', [
+                    'sylius_payment_id' => $orderId,
+                    'outcome' => $outcome,
+                ]);
+            }
+
             return;
         }
 

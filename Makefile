@@ -21,7 +21,8 @@ API_PLATFORM_SF64_ADVISORIES := \
     PKSA-5y1y-5nxq-5nds \
     PKSA-jqcy-c6jv-nz7g
 LIBPHONENUMBER_ADVISORIES := PKSA-bwjr-ntkx-rszd
-AUDIT_IGNORE := $(strip $(if $(SYLIUS_2_1),sylius/sylius) $(if $(SYMFONY_6_4),$(API_PLATFORM_SF64_ADVISORIES)) $(LIBPHONENUMBER_ADVISORIES))
+WEBSOCKET_ADVISORIES := PKSA-shms-m8yv-tf1f
+AUDIT_IGNORE := $(strip $(if $(SYLIUS_2_1),sylius/sylius) $(if $(SYMFONY_6_4),$(API_PLATFORM_SF64_ADVISORIES)) $(LIBPHONENUMBER_ADVISORIES) $(WEBSOCKET_ADVISORIES))
 AUDIT_IGNORE_JSON := [$(subst $(SPACE),$(COMMA),$(patsubst %,"%",$(AUDIT_IGNORE)))]
 # TODO: Remove alpha when stable
 SYLIUS_PACKAGES = sylius/test-application:"~$(SYLIUS_MINOR).0-alpha@alpha" sylius/sylius:"~$(SYLIUS_MINOR).0"
@@ -142,6 +143,10 @@ install-sylius-dependencies: ## Install the Composer dependencies only, for [SYL
 	@# installable until UPC allows a fixed 9.x release. Neither the plugin nor UPC calls findNumbers(). It is ignored by ID
 	@# for every Sylius and Symfony version, since any resolution without the lock hits it. To be removed once UPC allows a
 	@# fixed libphonenumber version.
+	@# WEBSOCKET_ADVISORIES: phrity/websocket PKSA-shms-m8yv-tf1f (a malformed handshake stops the Server) covers every 1.7
+	@# release, and dmore/chrome-mink-driver 2.9.3 requires ^1.7. It is a Behat dependency only, used as a client. It is
+	@# ignored by ID for every Sylius and Symfony version, like the previous one. To be removed once
+	@# dmore/chrome-mink-driver is upgraded to a release that requires a fixed websocket version (2.11.4 requires ^3.7).
 	@# These ignores are set for the resolution below only and removed right after, so composer.json keeps no trace of them.
 	@# audit.ignore is used because Composer 2.9 does not know policy.advisories.ignore.
 	$(if $(AUDIT_IGNORE),${COMPOSER} config --json audit.ignore '$(AUDIT_IGNORE_JSON)')

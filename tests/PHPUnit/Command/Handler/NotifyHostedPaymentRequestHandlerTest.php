@@ -4,12 +4,14 @@ declare(strict_types=1);
 
 namespace Tests\PayPlug\SyliusPayPlugPlugin\PHPUnit\Command\Handler;
 
+use Doctrine\ORM\EntityManagerInterface;
 use PayPlug\SyliusPayPlugPlugin\Card\CardInserterInterface;
 use PayPlug\SyliusPayPlugPlugin\Command\Handler\NotifyHostedPaymentRequestHandler;
 use PayPlug\SyliusPayPlugPlugin\Command\NotifyHostedPaymentRequest;
 use PayPlug\SyliusPayPlugPlugin\Handler\HostedFieldsWebhookNotificationHandler;
 use PayPlug\SyliusPayPlugPlugin\Upc\AuthorizationDetails;
 use PayPlug\SyliusPayPlugPlugin\Upc\OperationStatusFetcherInterface;
+use PayPlug\SyliusPayPlugPlugin\Upc\PaymentUpdateLock;
 use PayPlug\SyliusPayPlugPlugin\Upc\PayplugCardPersister;
 use PayPlug\SyliusPayPlugPlugin\Upc\ScopedConfigurationRepositoryInterface;
 use PayplugUnifiedCore\Contracts\ILock;
@@ -71,13 +73,14 @@ final class NotifyHostedPaymentRequestHandlerTest extends TestCase
             $this->paymentRepository,
             $this->orderStateMutator,
             $configurationRepository,
-            $lock,
+            new PaymentUpdateLock($lock, $this->createMock(EntityManagerInterface::class)),
             $this->createMock(LoggerInterface::class),
             new PayplugCardPersister(
                 $this->createMock(FactoryInterface::class),
                 $this->createMock(RepositoryInterface::class),
                 $this->createMock(CardInserterInterface::class),
             ),
+            $this->operationStatusFetcher,
         );
 
         $this->handler = new NotifyHostedPaymentRequestHandler(
