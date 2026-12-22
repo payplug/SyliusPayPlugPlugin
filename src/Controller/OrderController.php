@@ -76,8 +76,9 @@ final class OrderController extends BaseOrderController
         $configuration = $this->requestConfigurationFactory->create($this->metadata, $request);
         $resource = $this->findOrderOr404($configuration);
 
-        if ($this->isPaid($resource)) {
-            return $this->paidOrderResponse($resource, Response::HTTP_OK);
+        $frontUrls = $this->resolveFrontUrls($request, $resource);
+        if (null === $frontUrls) {
+            return $this->invalidReturnUrlResponse();
         }
 
         if ($this->isPaid($resource)) {
@@ -85,13 +86,14 @@ final class OrderController extends BaseOrderController
         }
 
         return $this->preUpdateResponse($configuration, $resource) ??
-            $this->initiateApplePaySession($request, $configuration, $resource);
+            $this->initiateApplePaySession($request, $configuration, $resource, $frontUrls);
     }
 
     private function initiateApplePaySession(
         Request $request,
         RequestConfiguration $configuration,
         OrderInterface $resource,
+        FrontReturnUrls $frontUrls,
     ): Response {
         try {
             return $this->postUpdateResponse($configuration, $resource) ?? $this->startApplePaySession($request, $resource);
@@ -103,7 +105,7 @@ final class OrderController extends BaseOrderController
             $this->logFailureCause('[Payplug] ApplePay prepare failed', $resource, $exception);
             $this->cancelProviderPayment($resource);
 
-            return $this->failureResponse($request, $resource);
+            return $this->failureResponse($request, $frontUrls, $resource);
         }
     }
 
@@ -140,16 +142,9 @@ final class OrderController extends BaseOrderController
         $configuration = $this->requestConfigurationFactory->create($this->metadata, $request);
         $order = $this->findOrderOr404($configuration);
 
-        return $this->confirmUnlessPaid($request, $configuration, $order);
-    }
-
-    private function confirmUnlessPaid(
-        Request $request,
-        RequestConfiguration $configuration,
-        OrderInterface $order,
-    ): Response {
-        if ($this->isPaid($order)) {
-            return $this->paidOrderResponse($order, Response::HTTP_BAD_REQUEST);
+        $frontUrls = $this->resolveFrontUrls($request, $order);
+        if (null === $frontUrls) {
+            return $this->invalidReturnUrlResponse();
         }
 
         return $this->confirmUnlessPaid($request, $configuration, $order, $frontUrls);
@@ -166,22 +161,23 @@ final class OrderController extends BaseOrderController
         }
 
         return $this->preUpdateResponse($configuration, $order) ??
-            $this->confirmApplePayPayment($request, $configuration, $order);
+            $this->confirmApplePayPayment($request, $configuration, $order, $frontUrls);
     }
 
     private function confirmApplePayPayment(
         Request $request,
         RequestConfiguration $configuration,
         OrderInterface $order,
+        FrontReturnUrls $frontUrls,
     ): Response {
         try {
             $lastPayment = $this->applePayPaymentProvider->patch($request, $order);
             if (PaymentInterface::STATE_COMPLETED !== $lastPayment->getState()) {
                 throw new PaymentNotCompletedException();
             }
-        } catch (\Exception $exception) {
+        } catch (\Exception | PaymentNotCompletedException $exception) {
             $dataResponse = [
-                ...$this->failureData($request, $order),
+                ...$this->failureData($request, $frontUrls, $order),
                 'errors' => 'Payment not completed',
             ];
 
@@ -197,12 +193,13 @@ final class OrderController extends BaseOrderController
 
         $postEvent = $this->eventDispatcher->dispatchPostEvent(ResourceActions::UPDATE, $configuration, $order);
 
-        return $postEvent->getResponse() ?? $this->completeApplePayOrder($request, $order);
+        return $postEvent->getResponse() ?? $this->completeApplePayOrder($request, $order, $frontUrls);
     }
 
     private function completeApplePayOrder(
         Request $request,
         OrderInterface $order,
+        FrontReturnUrls $frontUrls,
     ): JsonResponse {
         if ($this->stateMachineAbstraction->can($order, OrderCheckoutTransitions::GRAPH, OrderCheckoutTransitions::TRANSITION_COMPLETE)) {
             $this->stateMachineAbstraction->apply($order, OrderCheckoutTransitions::GRAPH, OrderCheckoutTransitions::TRANSITION_COMPLETE);
@@ -217,7 +214,7 @@ final class OrderController extends BaseOrderController
         return new JsonResponse([
             'success' => true,
             'data' => [
-                'returnUrl' => $this->successReturnUrl($order),
+                'returnUrl' => $this->successReturnUrl($frontUrls, $order),
                 'responseToApple' => ['status' => self::APPLE_SUCCESS_RESPONSE_CODE],
             ],
         ], Response::HTTP_OK);
@@ -236,16 +233,9 @@ final class OrderController extends BaseOrderController
         $configuration = $this->requestConfigurationFactory->create($this->metadata, $request);
         $resource = $this->findOrderOr404($configuration);
 
-        return $this->cancelUnlessPaid($request, $configuration, $resource);
-    }
-
-    private function cancelUnlessPaid(
-        Request $request,
-        RequestConfiguration $configuration,
-        OrderInterface $resource,
-    ): Response {
-        if ($this->isPaid($resource)) {
-            return $this->paidOrderResponse($resource, Response::HTTP_OK);
+        $frontUrls = $this->resolveFrontUrls($request, $resource);
+        if (null === $frontUrls) {
+            return $this->invalidReturnUrlResponse();
         }
 
         return $this->cancelUnlessPaid($request, $configuration, $resource, $frontUrls);
@@ -266,7 +256,7 @@ final class OrderController extends BaseOrderController
 
         try {
             return $this->preUpdateResponse($configuration, $resource) ??
-                $this->cancelWithinLock($request, $configuration, $resource);
+                $this->cancelWithinLock($request, $configuration, $resource, $frontUrls);
         } finally {
             $lock->release();
         }
@@ -276,12 +266,13 @@ final class OrderController extends BaseOrderController
         Request $request,
         RequestConfiguration $configuration,
         OrderInterface $resource,
+        FrontReturnUrls $frontUrls,
     ): Response {
         try {
             $this->resourceUpdateHandler->handle($resource, $configuration, $this->manager);
 
             return $this->postUpdateResponse($configuration, $resource) ??
-                $this->returnShopperAfterCancel($request, $resource);
+                $this->returnShopperAfterCancel($request, $resource, $frontUrls);
         } catch (UpdateHandlingException $exception) {
             $this->logError('Could update ApplePay order', $resource, $exception);
 
@@ -289,13 +280,14 @@ final class OrderController extends BaseOrderController
         } catch (\Exception $exception) {
             $this->logError('Could not cancel ApplePay payment', $resource, $exception);
 
-            return $this->failureResponse($request, $resource);
+            return $this->failureResponse($request, $frontUrls, $resource);
         }
     }
 
     private function returnShopperAfterCancel(
         Request $request,
         OrderInterface $resource,
+        FrontReturnUrls $frontUrls,
     ): JsonResponse {
         $this->cancelProviderPayment($resource);
 
@@ -311,7 +303,7 @@ final class OrderController extends BaseOrderController
         return new JsonResponse([
             'success' => true,
             'data' => [
-                'returnUrl' => $this->cancelReturnUrl($resource),
+                'returnUrl' => $this->cancelReturnUrl($frontUrls, $resource),
                 'responseToApple' => ['status' => self::APPLE_SUCCESS_RESPONSE_CODE],
             ],
         ]);
@@ -370,23 +362,23 @@ final class OrderController extends BaseOrderController
         }
     }
 
-    private function failureResponse(Request $request, OrderInterface $order): JsonResponse
+    private function failureResponse(Request $request, FrontReturnUrls $frontUrls, OrderInterface $order): JsonResponse
     {
         return new JsonResponse([
             'success' => false,
-            'data' => $this->failureData($request, $order),
+            'data' => $this->failureData($request, $frontUrls, $order),
         ], Response::HTTP_OK);
     }
 
     /**
      * Nothing was attempted: no "payment cancelled" flash.
      */
-    private function paidOrderResponse(OrderInterface $order, int $statusCode): JsonResponse
+    private function paidOrderResponse(FrontReturnUrls $frontUrls, OrderInterface $order, int $statusCode): JsonResponse
     {
         return new JsonResponse([
             'success' => false,
             'data' => [
-                'returnUrl' => $this->failureReturnUrl($order),
+                'returnUrl' => $this->failureReturnUrl($frontUrls, $order),
                 'responseToApple' => ['status' => self::APPLE_ERROR_RESPONSE_CODE],
             ],
         ], $statusCode);
@@ -395,14 +387,14 @@ final class OrderController extends BaseOrderController
     /**
      * @return array{returnUrl: string, responseToApple: array{status: int}}
      */
-    private function failureData(Request $request, OrderInterface $order): array
+    private function failureData(Request $request, FrontReturnUrls $frontUrls, OrderInterface $order): array
     {
         if ($frontUrls->isEmpty()) {
             $request->getSession()->getFlashBag()->add('error', 'sylius.payment.cancelled');
         }
 
         return [
-            'returnUrl' => $this->failureReturnUrl($order),
+            'returnUrl' => $this->failureReturnUrl($frontUrls, $order),
             'responseToApple' => ['status' => self::APPLE_ERROR_RESPONSE_CODE],
         ];
     }
@@ -427,19 +419,39 @@ final class OrderController extends BaseOrderController
         ]);
     }
 
-    private function successReturnUrl(OrderInterface $order): string
+    private function resolveFrontUrls(Request $request, OrderInterface $order): ?FrontReturnUrls
     {
-        return $this->redirectToRoute('sylius_shop_order_thank_you', ['_locale' => $order->getLocaleCode()])->getTargetUrl();
+        try {
+            return $this->applePayReturnUrlResolver->resolve($request, $order);
+        } catch (InvalidFrontUrlException $exception) {
+            $this->logger->warning('[Payplug] ApplePay front return URL rejected', $exception->toLogContext());
+
+            return null;
+        }
     }
 
-    private function failureReturnUrl(OrderInterface $order): string
+    private function successReturnUrl(FrontReturnUrls $frontUrls, OrderInterface $order): string
     {
-        return $this->getApplePayNextRoute($order)->getTargetUrl();
+        return $frontUrls->targetFor(FrontReturnStatus::COMPLETED) ??
+            $this->redirectToRoute('sylius_shop_order_thank_you', ['_locale' => $order->getLocaleCode()])->getTargetUrl();
     }
 
-    private function cancelReturnUrl(OrderInterface $order): string
+    private function failureReturnUrl(FrontReturnUrls $frontUrls, OrderInterface $order): string
     {
-        return $this->getApplePayNextRoute($order)->getTargetUrl();
+        return $frontUrls->targetFor(FrontReturnStatus::FAILED) ?? $this->getApplePayNextRoute($order)->getTargetUrl();
+    }
+
+    private function cancelReturnUrl(FrontReturnUrls $frontUrls, OrderInterface $order): string
+    {
+        return $frontUrls->targetFor(FrontReturnStatus::CANCELED) ?? $this->getApplePayNextRoute($order)->getTargetUrl();
+    }
+
+    private function invalidReturnUrlResponse(): JsonResponse
+    {
+        return new JsonResponse([
+            'success' => false,
+            'data' => ['errors' => 'invalid_return_url'],
+        ], Response::HTTP_BAD_REQUEST);
     }
 
     private function getApplePayNextRoute(OrderInterface $resource): RedirectResponse

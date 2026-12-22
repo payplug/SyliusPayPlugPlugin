@@ -13,6 +13,7 @@ use PayPlug\SyliusPayPlugPlugin\ApiClient\PayPlugApiClientFactoryInterface;
 use PayPlug\SyliusPayPlugPlugin\ApiClient\PayPlugApiClientInterface;
 use PayPlug\SyliusPayPlugPlugin\Creator\PayPlugPaymentDataCreator;
 use PayPlug\SyliusPayPlugPlugin\Exception\GatewayConfigurationException;
+use PayPlug\SyliusPayPlugPlugin\Exception\InvalidPaymentRequestPayloadException;
 use PayPlug\SyliusPayPlugPlugin\Gateway\PayPlugGatewayFactory;
 use Psr\Log\LoggerInterface;
 use Sylius\Component\Core\Model\OrderInterface;

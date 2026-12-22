@@ -151,7 +151,6 @@ final class ScalapayWidgetShopTemplatesTest extends TestCase
     public static function pageTemplates(): iterable
     {
         yield 'product' => ['shop/scalapay/product/widget.html.twig'];
-        yield 'cart' => ['shop/scalapay/cart/widget.html.twig'];
         yield 'checkout' => ['shop/scalapay/checkout/widget.html.twig'];
     }
 

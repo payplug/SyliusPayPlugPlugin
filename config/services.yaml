@@ -56,6 +56,16 @@ services:
         arguments:
             $csrfTokenManager: '@?security.csrf.token_manager'
 
+    # The Shop providers only exist with the ShopBundle: `@?` keeps the container compiling without
+    # it, for an application whose front sends its own return URL.
+    PayPlug\SyliusPayPlugPlugin\Url\ReturnUrlProvider:
+        arguments:
+            $shopAfterPayUrlProvider: '@?sylius_shop.provider.order_pay.after_pay_url'
+            $shopFinalUrlProvider: '@?sylius_shop.provider.order_pay.final_url'
+
+    PayPlug\SyliusPayPlugPlugin\Url\ReturnUrlProviderInterface:
+        alias: PayPlug\SyliusPayPlugPlugin\Url\ReturnUrlProvider
+
     PayPlug\SyliusPayPlugPlugin\Twig\IntegratedPaymentExtension:
         arguments:
             $csrfTokenManager: '@?security.csrf.token_manager'

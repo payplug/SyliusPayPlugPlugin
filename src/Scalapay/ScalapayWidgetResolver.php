@@ -40,9 +40,7 @@ final class ScalapayWidgetResolver
      */
     public const PRODUCT_AMOUNT_SELECTOR = '[data-payplug-scalapay-no-amount-node]';
 
-    private const DEFAULT_LOCALE = 'en';
-
-    private const CURRENCY = 'EUR';
+    private const CURRENCY = PproConfig::CURRENCY;
 
     public function __construct(
         private PaymentMethodRepositoryInterface $paymentMethodRepository,
@@ -163,7 +161,7 @@ final class ScalapayWidgetResolver
         $paymentMethod = $this->scalapayMethod($shownMethod, $channel);
         $config = $paymentMethod?->getGatewayConfig()?->getConfig() ?? [];
         $amountSelector = self::amountSelector($config, $page);
-        $merchantToken = $this->merchantToken($config);
+        $merchantToken = ScalapayMerchantTokenReader::read($config);
 
         if (null === $paymentMethod || null === $amountSelector || null === $merchantToken) {
             return null;

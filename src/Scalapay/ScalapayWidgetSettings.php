@@ -25,7 +25,6 @@ final class ScalapayWidgetSettings
 
     /** Pages whose widget reads the amount from the page, with the selector of the default theme. */
     public const DEFAULT_AMOUNT_SELECTORS = [
-        self::PAGE_PRODUCT => '[data-live-name-value="sylius_shop:product:summary"] .fs-3',
         self::PAGE_CART => '[data-live-name-value="sylius_shop:cart:summary"] .h5.text-end',
         self::PAGE_CHECKOUT => '#sylius-shop-checkout-summary-order-total',
     ];

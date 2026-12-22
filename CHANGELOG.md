@@ -147,6 +147,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   included) and must not contain control characters, and a submission that fails these checks sends
   the shopper back to the payment step with an error message (a 400 for a non-HTML request) before the
   Hosted Fields details are stored or the checkout is completed
+- An invalid payment request payload is refused instead of being ignored, and nothing is sent to
+  PayPlug: an unknown key, a value of the wrong type or too long, an Oney installment plan not offered
+  by the Oney fees of the payment method (`fees_for`), an Oney payment without installment plan and
+  without checkout session, or a saved card that is unknown, belongs to another customer or payment
+  method, or is chosen without a logged-in customer. The Shop API answers 422 with `violations`
+  carrying stable `payload.*` codes; a payment request handled later (messenger worker) fails with
+  `error` and `violations` in its response data, and on the Twig checkout the shopper gets the
+  generic payment error message
+- A saved card is only charged for its own customer, with the payment method it was saved under and
+  while one-click is enabled on it, on the Twig checkout too. There, a card of another customer or
+  payment method fails the payment request, and the Integrated Payment initialisation answers 422
+  with its `payload.*` code in `error`, after which the Integrated Payment form stops its loader
+  instead of waiting forever
+- The Hosted Fields card token is removed from the payment details when the capture ends, accepted or
+  refused, and neither the card token nor the access token appears in the logs of the Unified API calls
+- Hosted Fields captures of the same payment are handled one after the other, under a lock on the order and
+  the payment, so that two simultaneous requests cannot charge it twice
+- The notification of a PayPlug payment replaced by another one on the same order no longer changes the
+  order, except when the replaced payment took money (paid or authorized) while the order payment is not
+  paid yet (new or processing): it is then applied again instead of ignored, and the order refers to it. A
+  replaced payment that took money logs an error with the order number and both PayPlug ids
+- The Apple Pay routes called with a front `return_url` no longer write to the session: they add no
+  "payment cancelled" flash and store no order id for the Sylius thank-you page; without `return_url`
+  the Twig checkout is unchanged
 - The Apple Pay routes (`payplug_shop_checkout_apple_prepare`, `payplug_shop_checkout_apple_confirm`,
   `payplug_shop_checkout_apple_cancel`) accept POST only: a request with another method, GET
   included, is answered 405 and no longer changes the order or its payment (see
@@ -187,6 +211,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   on an overseas address (GP, MQ, RE, GF, YT, PM, BL, MF, NC, PF, WF), is no longer dropped from the
   billing and shipping details sent to PayPlug (Hosted Fields), and the overseas case is also fixed
   for the other payment methods; a local overseas number keeps its own territory
+- A Hosted Fields payment whose card brand is unknown is no longer refused by PayPlug: the brand is left
+  out of the payment
+- On return from PayPlug to the Sylius after-pay page, only a cancellation is taken from the return
+  URL, and only when PayPlug does not report the payment paid or authorized: every other payment
+  outcome (Bancontact, Wero, Scalapay, American Express, Oney, Apple Pay and the redirected card
+  payment) is read from PayPlug
+- Payment and refund notifications find their payment on PostgreSQL again: the payment is resolved
+  through an indexed table of the PayPlug ids recorded in its details (payment, operation, refund,
+  capture and cancellation ids), filled for existing payments by a migration, instead of a `LIKE` on
+  the JSON `details` column, which also removes a full scan of the payment table on MySQL and MariaDB
+- On PostgreSQL, a payment notification whose order reference matches no order now fails with the
+  intended "Order with reference ... not found" error instead of a database error; the order is
+  only looked up by id when the reference is a positive integer written without leading zeros, so
+  on every database, MySQL and MariaDB included, a reference such as `007` or ` 12` no longer
+  matches an order by id
+- The PayPlug migrations run on PostgreSQL: they stopped at the first one, so no PayPlug table was
+  created. On MySQL and MariaDB they create the same tables as before, and an already migrated
+  database has no new migration to run
+- Headless (Shop API): an Oney payment is created with the installment plan the shopper chose
+  instead of `oney_x3_with_fees`, and a saved card chosen in the payload is charged
+  (`payment_method` set to the card, `initiator` `PAYER`) instead of sending the shopper to the
+  PayPlug page to enter a card again; a payment request handled without a session no longer reads
+  the checkout session
 - A PayPlug payment method created in the admin, or re-connected while it holds no credentials for
   its current mode (LIVE or TEST), is now saved disabled until the PayPlug authentication
   succeeds, then enabled if it was ticked and the account allows it, instead of an unusable method
@@ -208,6 +255,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The Apple Pay routes identify the order by its token instead of its id, like the Sylius order
   page, and refuse an order that is already paid with their usual JSON failure; a failed Apple Pay
   payment no longer sends the error message to the browser (see [UPGRADE.md](UPGRADE.md))
+- Saving a card that a concurrent payment has just saved no longer fails the payment notification
+  or the Hosted Fields capture: the card is inserted only if absent, so the payment status update
+  in the same transaction is committed, on PostgreSQL (error 25P02 before) as on MySQL and MariaDB
+  (failed commit before). The insert relies on the unique index of the card alias created by the
+  2.3.0 migrations, which must exist on PostgreSQL (see [UPGRADE.md](UPGRADE.md))
 - The Integrated Payment initialisation refuses an order that is already paid, or whose last payment
   is no longer in the `cart` or `new` state, with a 409 JSON response (`order_already_paid` or
   `payment_not_payable`), without creating a payment at PayPlug or changing the stored payment
@@ -262,6 +314,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 | `HostedFieldsCaptureData::__construct()` — now `($hfToken, $selectedBrand, $saveCard, HostedFieldsCardDetails $card, $cardHolderName)`; the brand and the name are validated and throw `InvalidHostedFieldsSubmissionException` | pass the card metadata as a `HostedFieldsCardDetails` and the cardholder name |
 | `HostedFieldsCaptureData::$last4`, `$expirationMonth`, `$expirationYear`, `$countryCode` | `$card->last4`, `$card->expirationMonth`, `$card->expirationYear`, `$card->countryCode` |
 | `PostPaymentSelectEventSubscriber::__construct()` | now also takes a `LoggerInterface` (container-built) |
+| `PayplugCardPersister::__construct()` — the `ManagerRegistry` argument is replaced | `CardInserterInterface` (container-built) |
 | `CompleteInfoController::__construct()` — `$customerRepository` dropped, now also takes `OneyCompleteInfoOwnershipChecker`, `OneyCompleteInfoEmailHandler` and `TranslatorInterface` | container-built, no replacement needed |
 | Translation keys `ui.hosted_fields.network_selection.label` / `ui.hosted_fields.network_selection.tooltip` | none, the label is the SDK's own, localised through the `locale` option |
 | `PayPlugPaymentDataCreator::__construct()` — `$payplugCardRepository` and `$requestStack` replaced | `SavedCardAccessChecker`, `CheckoutSessionReader` (container-built) |

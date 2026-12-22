@@ -162,26 +162,6 @@ final class PostSavePaymentMethodEventListener
         $this->pproConfigurationRefresher->refresh($paymentMethod);
     }
 
-    /**
-     * The stored PPRO limits belong to the environment (live or test) they were fetched in.
-     */
-    private function refreshPproLimitsOnEnvironmentChange(PaymentMethodInterface $paymentMethod): void
-    {
-        $gatewayConfig = $paymentMethod->getGatewayConfig();
-        if (!PproPaymentMethods::isPpro($gatewayConfig?->getFactoryName())) {
-            return;
-        }
-
-        $config = $gatewayConfig?->getConfig() ?? [];
-        $stored = PproConfig::fromArray($config[PproConfig::CONFIG_KEY] ?? null);
-
-        if (null === $stored?->live || $stored->live === (true === ($config['live'] ?? false))) {
-            return;
-        }
-
-        $this->pproConfigurationRefresher->refresh($paymentMethod);
-    }
-
     private function isPayplugPaymentMethod(PaymentMethodInterface $paymentMethod): bool
     {
         $gateway = $paymentMethod->getGatewayConfig();

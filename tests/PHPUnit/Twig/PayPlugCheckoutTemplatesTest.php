@@ -99,7 +99,7 @@ final class PayPlugCheckoutTemplatesTest extends TestCase
 
         $twig = new Environment(new ArrayLoader(['template' => $template]));
         $twig->addExtension($this->extension($account, $integratedPaymentSdkUrl));
-        foreach (['stimulus_target', 'asset', 'path'] as $function) {
+        foreach (['stimulus_target', 'asset', 'path', 'payplug_integrated_payment_csrf_token'] as $function) {
             $twig->addFunction(new TwigFunction($function, static fn (): string => '', ['is_safe' => ['html']]));
         }
         $twig->addFilter(new TwigFilter('trans', static fn (string $key): string => $key));
