@@ -31,18 +31,17 @@ use Sylius\Component\Payment\Model\PaymentMethodInterface;
  * including the "hosted_fields_payment_id" key CaptureHostedPaymentRequestHandler stores there.
  *
  * The static, per-account IPN receiver counterpart to NotifyHostedPaymentRequestHandler, which
- * instead resolves its target Payment via a per-request PaymentRequest hash. Both share the same
- * verify/parse/idempotency primitives (WebhookNotificationHelper, IPaymentRepository); only the
- * resolution path differs. No merchant/account of ours has a way to configure a webhook secret
+ * instead resolves its target Payment via a per-request PaymentRequest hash and passes treat() the
+ * operation read back from the API. No merchant/account of ours has a way to configure a webhook secret
  * (see WebhookNotificationHelper::verifySignature()), so this handler's orderId/amount
  * cross-check against the resolved Payment is the only remaining protection against a
  * notification — genuine or forged — being applied to the wrong payment.
  *
- * Also called directly by StatusHostedPaymentRequestHandler's GET polling fallback (same
- * webhook-shaped payload, fetched instead of received) — the lock below is keyed by operationId
- * rather than by a caller-specific value so both callers serialize against each other: without
- * it, a poll and a genuinely concurrent webhook delivery for the same operation could both pass
- * isTreated() before either reaches markTreated().
+ * Also called directly by NotifyHostedPaymentRequestHandler and StatusHostedPaymentRequestHandler's
+ * GET polling fallback (same webhook-shaped payload, fetched instead of received) — the lock below
+ * is keyed by operationId rather than by a caller-specific value so all callers serialize against
+ * each other: without it, a poll and a genuinely concurrent webhook delivery for the same operation
+ * could both pass isTreated() before either reaches markTreated().
  */
 class HostedFieldsWebhookNotificationHandler
 {
