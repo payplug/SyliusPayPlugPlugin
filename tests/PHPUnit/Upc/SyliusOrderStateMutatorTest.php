@@ -53,7 +53,6 @@ final class SyliusOrderStateMutatorTest extends TestCase
         yield 'paid' => [PaymentOutcome::PAID, PaymentTransitions::TRANSITION_COMPLETE];
         yield 'capture_required' => [PaymentOutcome::CAPTURE_REQUIRED, PaymentTransitions::TRANSITION_COMPLETE];
         yield 'authorized' => [PaymentOutcome::AUTHORIZED, PaymentTransitions::TRANSITION_AUTHORIZE];
-        yield 'refunded' => [PaymentOutcome::REFUNDED, PaymentTransitions::TRANSITION_REFUND];
         yield 'failed' => [PaymentOutcome::FAILED, PaymentTransitions::TRANSITION_FAIL];
     }
 
@@ -64,6 +63,15 @@ final class SyliusOrderStateMutatorTest extends TestCase
         $this->stateMachine->expects(self::never())->method('apply');
 
         $this->mutator->apply('42', PaymentOutcome::THREE_DS_PENDING);
+    }
+
+    public function testApply_forRefunded_doesNothing(): void
+    {
+        $this->paymentRepository->method('find')->willReturn($this->createMock(PaymentInterface::class));
+        $this->stateMachine->method('can')->willReturn(true);
+        $this->stateMachine->expects(self::never())->method('apply');
+
+        $this->mutator->apply('42', PaymentOutcome::REFUNDED);
     }
 
     public function testApply_whenPaymentNotFound_logsAndDoesNothing(): void

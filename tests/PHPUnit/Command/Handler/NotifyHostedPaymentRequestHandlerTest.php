@@ -78,6 +78,7 @@ final class NotifyHostedPaymentRequestHandlerTest extends TestCase
                 $this->createMock(RepositoryInterface::class),
                 $this->createMock(CardInserterInterface::class),
             ),
+            $this->operationStatusFetcher,
         );
 
         $this->handler = new NotifyHostedPaymentRequestHandler(

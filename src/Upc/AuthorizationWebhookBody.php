@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace PayPlug\SyliusPayPlugPlugin\Upc;
 
 /**
- * Reads deferred-capture data off the raw body of a Unified API webhook notification.
+ * Reads deferred-capture data off a webhook-shaped Unified API operation body.
  */
 final class AuthorizationWebhookBody
 {
@@ -17,8 +17,8 @@ final class AuthorizationWebhookBody
     }
 
     /**
-     * A 3DS authorization only learns its deadline from the webhook confirming it, not from the
-     * creation response — read it off that notification's own raw body when present.
+     * A 3DS authorization only learns its deadline from the operation confirming it, not from the
+     * creation response — read it off that operation's own raw body when present.
      *
      * @param mixed[] $details
      *
