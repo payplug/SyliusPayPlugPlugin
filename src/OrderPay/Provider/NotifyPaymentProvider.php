@@ -31,9 +31,9 @@ final class NotifyPaymentProvider implements NotifyPaymentProviderInterface
 
     public function getPayment(Request $request, PaymentMethodInterface $paymentMethod): PaymentInterface
     {
-        /** @var string|int|null $orderNumber */
+        /** @var mixed $orderNumber */
         $orderNumber = $request->getPayload()->all('metadata')['order_number'] ?? null;
-        if (null === $orderNumber) {
+        if (!\is_string($orderNumber) && !\is_int($orderNumber)) {
             throw new \InvalidArgumentException('Order number not found in request payload');
         }
         $order = $this->getOrderFromReference((string) $orderNumber);
