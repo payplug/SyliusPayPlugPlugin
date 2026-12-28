@@ -32,6 +32,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   applied
 - Hosted Fields payment, refund, capture and cancellation notifications are confirmed with PayPlug
   before they are applied
+- A Hosted Fields refund confirmation no longer triggers a second refund
 
 ## [2.0.0] - Unreleased
 
