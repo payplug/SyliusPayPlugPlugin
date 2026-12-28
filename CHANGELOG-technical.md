@@ -15,5 +15,7 @@ Each release gets a `## <version>` section with one line per change, for example
 * PRE-4000: Repair develop after the history rewrite
 * PRE-3969: Run the CI on release PRs
 * PRE-3972: Reject non-scalar order number in notify provider
+* Bump the plugin version to 2.5.0
+* Complete the 2.5.0 upgrade notes
 
-<!-- delivery:2.5.0 keys=#337,#342,#344,#349,#348,#343,#360,#357,#362,#361,#354,#363,#364,#368,#365,#359,#369,#371,#367,#377,#381,#380,#378,#388,#389,#391,#387,#390 -->
+<!-- delivery:2.5.0 keys=#337,#342,#344,#349,#348,#343,#360,#357,#362,#361,#354,#363,#364,#368,#365,#359,#369,#371,#367,#377,#381,#380,#378,#388,#389,#391,#387,#390,direct:bump-the-plugin-version-to-2-5-0,direct:complete-the-2-5-0-upgrade-notes -->
