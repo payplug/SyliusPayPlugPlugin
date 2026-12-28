@@ -336,6 +336,48 @@ For anyone extending the plugin:
 | `Controller\CompleteInfoController::__construct()` | now `(OneyInvalidDataRetriever, RepositoryInterface $orderRepository, OneyCompleteInfoOwnershipChecker, OneyCompleteInfoEmailHandler, TranslatorInterface)`; `$customerRepository` is dropped (container-built) |
 | `Checker\OneyCompleteInfoOwnershipChecker`, `Handler\OneyCompleteInfoEmailHandler`, `Handler\OneyCompleteInfoEmailResult` | new services and enum used by the controller |
 
+# Sylius 2.1 or later (PRE-3864)
+
+Sylius 2.0 is no longer supported: the plugin requires `sylius/sylius ^2.1`. On a Sylius 2.0
+application, Composer keeps the plugin on 2.4.x: upgrade Sylius to 2.1 or later first, then the plugin.
+
+For anyone extending the plugin:
+
+| Added / changed | Notes |
+| --- | --- |
+| `OrderPay\Provider\CaptureHttpResponseProvider::supports()`, `getResponse()` | the first argument is now `Request\|RequestConfiguration $request`: Sylius 2.3 passes the `Request` where Sylius 2.1 and 2.2 pass the `RequestConfiguration`. A subclass that overrides one of them with `RequestConfiguration` alone fails with a fatal error: widen its argument to the same union |
+
+# Existing PostgreSQL databases (PRE-3892)
+
+The plugin migrations now run on PostgreSQL. Up to 2.4.0 they stopped at the first one, so a PostgreSQL
+shop may have created the PayPlug tables another way, for example with
+`bin/console doctrine:schema:update`. Nothing to do on MySQL or MariaDB, nor on a PostgreSQL database
+without any PayPlug table.
+
+If the PayPlug tables already exist on PostgreSQL and the plugin migrations are not recorded as
+executed, `doctrine:migrations:migrate` fails when it creates something that is already there. Back up
+the database, then:
+
+1. Record as executed each migration whose result already exists, and only those:
+
+   | Migration | Record it when this exists |
+   | --- | --- |
+   | `Version20210410143918` | the `payplug_refund_history` table |
+   | `Version20210823123914` | the `payplug_cards` table |
+   | `Version20260810120000` | the `payplug_upc_operation` table |
+   | `Version20260901120000` | the unique index `uniq_payplug_cards_external_id_is_live` on `payplug_cards` |
+
+   ```bash
+   bin/console doctrine:migrations:version "PayPlug\SyliusPayPlugPlugin\Migrations\Version20210410143918" --add
+   ```
+
+2. Run `bin/console doctrine:migrations:migrate`. The other plugin migrations can run on existing
+   tables.
+
+A shop that keeps managing its schema with `doctrine:schema:update` gets an empty
+`payplug_payment_reference` table: run `bin/console payplug:payment-references:rebuild` once after the
+update, otherwise the notifications of earlier payments do not find their payment.
+
 # PayPlug payment references (PRE-3893)
 
 Payment and refund notifications now find their payment through the `payplug_payment_reference`
@@ -484,10 +526,11 @@ without the ShopBundle, no PayPlug payment is created and the payment request is
 - **The return route answers with a redirect**, not with the JSON of the routes the front calls: it
   is the page PayPlug sends the shopper's browser to. It only serves the capture payment requests of
   PayPlug payment methods; any other hash is a 404.
-- **Return status**: only a cancellation is taken from the `status` parameter of the return URL,
-  and only when PayPlug does not report the payment paid or authorized: the PayPlug outcome applies
-  otherwise. Every other outcome is read from PayPlug. When PayPlug cannot be reached, the payment
-  is left unchanged for the notification to settle, and the return page answers with an error.
+- **Return status** (Bancontact, Wero, Scalapay, American Express, Oney, Apple Pay and the redirected
+  card payment): only a cancellation is taken from the `status` parameter of the return URL, and only
+  when PayPlug does not report the payment paid or authorized: the PayPlug outcome applies otherwise.
+  Every other outcome is read from PayPlug. When PayPlug cannot be reached, the payment is left
+  unchanged for the notification to settle, and the return page answers with an error.
 - **Allowlist changed between the payment creation and the return**: the payment status is
   finalised, but a front URL no longer allowed sends the shopper to the Sylius order page, or
   answers `400` without the ShopBundle.
@@ -870,6 +913,31 @@ For anyone extending the plugin:
 | `Ppro\PproConfig::CURRENCY` | new public constant (`EUR`), used by the PPRO eligibility checker and the Scalapay widget |
 | `Ppro\PproEligibilityChecker::storedConfig()` | public, renamed from the private `readStoredConfig()`; same semantics |
 | `Oney\OneySimulationNormalizer::__construct()` | takes a `Psr\Log\LoggerInterface` (the `payplug` channel) |
+
+# Hosted Fields notifications (PRE-3999, PRE-3998)
+
+The outcome of a Hosted Fields notification is now read back from PayPlug, with the account of the
+payment method, before it is applied. The notification only tells which operation to read: the payment,
+or one of its recorded refunds, captures or cancellations.
+
+What changes at runtime:
+
+- **The server must reach the PayPlug API while it handles a notification.** When the operation cannot be
+  read, nothing is applied, an error is logged in the `payplug` channel and `/payplug/v2/ipn` answers 503.
+- **A payment without a recorded PayPlug operation id is not updated by a notification**; this is logged as
+  critical.
+- **The confirmation of a refund no longer changes the payment state**: it is recorded on the operation,
+  and the payment is not moved to `refunded`. An integration that waits for this state on Hosted Fields
+  payments must read the refunds of the order instead.
+
+Nothing to do unless a project extends or calls these classes:
+
+| Added / changed | Notes |
+| --- | --- |
+| `Handler\HostedFieldsWebhookNotificationHandler::treatReceivedNotification()` | new, for a notification received from outside: a custom notification controller must call it instead of `treat()`, which is only for a body already read from PayPlug |
+| `Handler\HostedFieldsWebhookNotificationHandler::__construct()` | takes a `Upc\PaymentUpdateLock` instead of the `ILock`, and now also an `OperationStatusFetcherInterface` |
+| `Command\Handler\NotifyHostedPaymentRequestHandler::__construct()` | now `(PaymentRequestProviderInterface, StateMachineInterface, OperationStatusFetcherInterface, HostedFieldsWebhookNotificationHandler, LoggerInterface)` |
+| `Upc\SyliusOrderStateMutator` | the `REFUNDED` outcome no longer applies the `refund` transition |
 
 # Upgrading from 1.0.0
 
