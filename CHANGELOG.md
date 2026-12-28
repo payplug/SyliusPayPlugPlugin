@@ -5,6 +5,34 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.5.0] - Unreleased
+
+### Added
+- Headless: the Shop API exposes the PayPlug payment configuration a decoupled front needs
+- Headless: shoppers can return to the front URLs allowed for the channel after paying or cancelling
+- Headless: the payment request response carries the payment outcome
+- Headless: the Oney installment plan and the saved card can be chosen in the payment request
+  payload
+- Headless: card payments with Hosted Fields and Integrated Payment are accepted through the Shop
+  API
+- Headless: the Apple Pay routes can be used without a session
+- Headless: the Shop API exposes the data needed to offer Oney and Scalapay installments
+
+### Changed
+- Sylius 2.1 or later is required: Sylius 2.0 is no longer supported
+
+### Fixed
+- Payment and refund notifications find their payment on PostgreSQL, through an indexed table that
+  also speeds up the lookup on MySQL and MariaDB
+- An order is only looked up by id when the payment reference is a plain positive integer
+- The plugin migrations run on PostgreSQL
+- The PostgreSQL tables match the Doctrine mapping after the migrations
+- Saving a card already saved by a concurrent payment no longer fails the payment update
+- The outcome of a notified Hosted Fields payment request is read back from PayPlug before it is
+  applied
+- Hosted Fields payment, refund, capture and cancellation notifications are confirmed with PayPlug
+  before they are applied
+
 ## [2.0.0] - Unreleased
 
 ### Added
