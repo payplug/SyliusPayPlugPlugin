@@ -13,7 +13,7 @@
         "php": "^8.2",
         "ext-json": "*",
         "giggsey/libphonenumber-for-php": "^8.12",
-        "payplug/payplug-php": "^4.0",
+        "payplug/payplug-php": "^4.2.1",
         "payplug/unified-plugin-core": "^1.2.2",
         "php-http/message-factory": "^1.1",
         "sylius/refund-plugin": "^2.0",
