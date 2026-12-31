@@ -15,6 +15,8 @@ final class PproConfig
 {
     public const CONFIG_KEY = 'payment_method';
 
+    public const CURRENCY = 'EUR';
+
     /**
      * @param list<string>|null $allowedCountries
      * @param list<string>|null $configuredCountries
@@ -80,6 +82,16 @@ final class PproConfig
             $api->refreshedAt,
             $api->merchantToken,
         );
+    }
+
+    /**
+     * Whether this block was fetched in the mode (TEST or LIVE) the gateway is in now.
+     *
+     * @param array<array-key, mixed> $gatewayConfig the whole gateway config
+     */
+    public function isFetchedInModeOf(array $gatewayConfig): bool
+    {
+        return $this->live === (true === ($gatewayConfig['live'] ?? false));
     }
 
     /**
@@ -209,7 +221,7 @@ final class PproConfig
         return (null === $min || $amount >= $min) && (null === $max || $amount <= $max);
     }
 
-    private function isCountryEligible(string $country): bool
+    public function isCountryEligible(string $country): bool
     {
         if (null !== $this->allowedCountries && !\in_array($country, $this->allowedCountries, true)) {
             return false;

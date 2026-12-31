@@ -8,8 +8,7 @@ namespace PayPlug\SyliusPayPlugPlugin\Upc;
  * Extracts the alias id and card metadata from a decoded Unified API response body's
  * `paymentMethod` object — shared by CaptureHostedPaymentRequestHandler (parsing the operation
  * resource fetched via OperationStatusFetcherInterface) and HostedFieldsWebhookNotificationHandler
- * (parsing the webhook's own raw body directly — confirmed the same shape as the operation
- * resource, so no separate API call is needed there). The alias is paymentMethod.storedId, with
+ * (parsing the operation body it applies, so no separate API call is needed there). The alias is paymentMethod.storedId, with
  * paymentMethod.id read as a fallback, as UPC's UnifiedApiPaymentService::extractAliasId() does;
  * paymentMethod.card.{network, code6x4} ("VISA", a masked PAN "424242XXXXXX4242") and
  * paymentMethod.details.{selectedBrand, validityDate} ("VISA", "2027-12" — YYYY-MM). last4 isn't

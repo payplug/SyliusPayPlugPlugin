@@ -5,7 +5,10 @@ declare(strict_types=1);
 namespace PayPlug\SyliusPayPlugPlugin\Command\Provider;
 
 use PayPlug\SyliusPayPlugPlugin\ApiClient\PayPlugApiClientInterface;
+use PayPlug\SyliusPayPlugPlugin\Command\CaptureIntegratedPaymentRequest;
 use PayPlug\SyliusPayPlugPlugin\Command\CapturePaymentRequest;
+use PayPlug\SyliusPayPlugPlugin\Gateway\PayPlugGatewayFactory;
+use PayPlug\SyliusPayPlugPlugin\PaymentRequest\PaymentRequestPayloadReader;
 use Sylius\Bundle\PaymentBundle\Command\Offline\CapturePaymentRequest as OfflineCapturePaymentRequest;
 use Sylius\Bundle\PaymentBundle\CommandProvider\PaymentRequestCommandProviderInterface;
 use Sylius\Component\Payment\Model\PaymentRequestInterface;
@@ -62,12 +65,26 @@ final class CapturePaymentRequestCommandProvider implements PaymentRequestComman
             return $hostedFieldsResult;
         }
 
-        if ($this->isAlreadyCreated($paymentRequest)) {
+        return match (true) {
+            $this->isIntegratedPaymentRequested($paymentRequest) => new CaptureIntegratedPaymentRequest($paymentRequest->getId()),
             // The payment has already been created, let's use the offline capture request to be redirected to the thank-you page
-            return new OfflineCapturePaymentRequest($paymentRequest->getId());
-        }
+            $this->isAlreadyCreated($paymentRequest) => new OfflineCapturePaymentRequest($paymentRequest->getId()),
+            default => new CapturePaymentRequest($paymentRequest->getId()),
+        };
+    }
 
-        return new CapturePaymentRequest($paymentRequest->getId());
+    /**
+     * The marker tells a front paying with the Integrated Payment library from a shopper sent to the
+     * PayPlug page, which an Integrated Payment method also supports.
+     */
+    private function isIntegratedPaymentRequested(PaymentRequestInterface $paymentRequest): bool
+    {
+        $payload = $paymentRequest->getPayload();
+        $gatewayConfig = $paymentRequest->getPayment()->getMethod()?->getGatewayConfig();
+
+        return \is_array($payload) &&
+            true === ($payload[PaymentRequestPayloadReader::INTEGRATED_PAYMENT_KEY] ?? null) &&
+            PayPlugGatewayFactory::isIntegratedPaymentConfig($gatewayConfig);
     }
 
     private function isAlreadyCreated(PaymentRequestInterface $paymentRequest): bool

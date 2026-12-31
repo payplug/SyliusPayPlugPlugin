@@ -15,6 +15,8 @@ final class ScalapayWidgetEnvironment
 {
     public const INTEGRATION = 'integration';
 
+    public const PRODUCTION = 'production';
+
     private const PRODUCTION_SCHEME = 'https';
 
     private const PRODUCTION_HOST = 'api.payplug.com';
@@ -32,6 +34,11 @@ final class ScalapayWidgetEnvironment
     public function attribute(): ?string
     {
         return $this->attribute;
+    }
+
+    public function name(): string
+    {
+        return $this->attribute ?? self::PRODUCTION;
     }
 
     private static function isProductionPlatform(string $oauthBaseUrl): bool

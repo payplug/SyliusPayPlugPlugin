@@ -21,6 +21,12 @@ final class PayPlugSyliusPayPlugExtension extends Extension implements PrependEx
      */
     public function load(array $configs, ContainerBuilder $container): void
     {
+        $config = $this->processConfiguration(new Configuration(), $configs);
+        $container->setParameter(
+            'payplug_sylius_payplug_plugin.headless.allowed_return_urls',
+            $config['headless']['allowed_return_urls'],
+        );
+
         $ymlloader = new YamlFileLoader($container, new FileLocator(dirname(__DIR__, 2) . '/config'));
         $xmlloader = new XmlFileLoader($container, new FileLocator(dirname(__DIR__, 2) . '/config/services'));
 

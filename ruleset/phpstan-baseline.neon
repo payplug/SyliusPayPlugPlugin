@@ -372,11 +372,6 @@ parameters:
 			count: 1
 			path: ../src/Controller/IpnAction.php
 
-		-
-			message: '#^Parameter \#1 \$payplugPaymentId of method PayPlug\\SyliusPayPlugPlugin\\Repository\\PaymentRepositoryInterface\:\:findOneByPayPlugPaymentId\(\) expects string, mixed given\.$#'
-			identifier: argument.type
-			count: 1
-			path: ../src/Controller/IpnAction.php
 
 		-
 			message: '#^Parameter \#1 \$secretKey of method PayPlug\\SyliusPayPlugPlugin\\ApiClient\\PayPlugApiClientInterface\:\:initialise\(\) expects string, mixed given\.$#'
@@ -1239,12 +1234,6 @@ parameters:
 			identifier: missingType.property
 			count: 1
 			path: ../src/Provider/Payment/ApplePayPaymentProvider.php
-
-		-
-			message: '#^PHPDoc tag @var with type Payum\\Core\\Model\\GatewayConfigInterface is not subtype of type Sylius\\Component\\Payment\\Model\\GatewayConfigInterface\|null\.$#'
-			identifier: varTag.type
-			count: 1
-			path: ../src/Provider/PaymentTokenProvider.php
 
 		-
 			message: '#^PHPDoc tag @var with type Payum\\Core\\Model\\GatewayConfigInterface is not subtype of native type Sylius\\Component\\Payment\\Model\\GatewayConfigInterface\|null\.$#'

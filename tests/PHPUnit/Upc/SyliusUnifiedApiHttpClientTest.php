@@ -11,6 +11,7 @@ use Psr\Log\LoggerInterface;
 use Symfony\Component\HttpClient\Exception\TransportException;
 use Symfony\Contracts\HttpClient\HttpClientInterface;
 use Symfony\Contracts\HttpClient\ResponseInterface;
+use Tests\PayPlug\SyliusPayPlugPlugin\PHPUnit\Support\RecordingLogger;
 
 final class SyliusUnifiedApiHttpClientTest extends TestCase
 {
@@ -119,5 +120,53 @@ final class SyliusUnifiedApiHttpClientTest extends TestCase
             ->willReturn($response);
 
         $this->adapter->get('https://api.payplug.com/payments/pay_123');
+    }
+
+    public function testPostJson_neverLogsTheCardTokenNorTheBearer(): void
+    {
+        $response = $this->createMock(ResponseInterface::class);
+        $response->method('getStatusCode')->willReturn(400);
+        $response->method('getContent')->willReturn('{"message":"HFTOKEN hf_secret not found for tok_secret"}');
+        $this->httpClient->method('request')->willReturn($response);
+
+        $records = $this->recordsOfAPostWithSecrets();
+
+        self::assertCount(2, $records);
+        $this->assertNoSecretIn($records);
+        self::assertStringContainsString('1000', (string) \json_encode($records));
+    }
+
+    public function testPostJson_onTransportFailure_neverLogsTheCardTokenNorTheBearer(): void
+    {
+        $this->httpClient->method('request')->willThrowException(new TransportException('Failed sending hf_secret with tok_secret'));
+
+        $records = $this->recordsOfAPostWithSecrets();
+
+        self::assertCount(2, $records);
+        $this->assertNoSecretIn($records);
+    }
+
+    /** @return list<array{level: mixed, message: string, context: array<mixed>}> */
+    private function recordsOfAPostWithSecrets(): array
+    {
+        $logger = new RecordingLogger();
+        $adapter = new SyliusUnifiedApiHttpClient($this->httpClient, $logger, true);
+
+        $adapter->postJson(
+            'https://api.payplug.com/payments',
+            ['amount' => 1000, 'hfToken' => 'hf_secret', 'paymentMethod' => ['hfToken' => 'hf_secret']],
+            ['Authorization' => 'Bearer tok_secret'],
+        );
+
+        return $logger->records;
+    }
+
+    /** @param list<array{level: mixed, message: string, context: array<mixed>}> $records */
+    private function assertNoSecretIn(array $records): void
+    {
+        $logged = \json_encode($records, \JSON_THROW_ON_ERROR);
+
+        self::assertStringNotContainsString('hf_secret', $logged);
+        self::assertStringNotContainsString('tok_secret', $logged);
     }
 }

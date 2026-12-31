@@ -115,6 +115,7 @@ final class IntegratedPaymentTemplateTest extends TestCase
             'is_payplug_test_mode_enabled' => static fn (): bool => true,
             'is_save_card_enabled' => static fn (): bool => false,
             'stimulus_target' => static fn (string $controller, string $target): string => sprintf('[target %s]', $target),
+            'payplug_integrated_payment_sdk_url' => static fn (): string => 'https://cdn.payplug.com/js/integrated-payment/v1/index.js',
             'payplug_integrated_payment_csrf_token' => $csrfToken ?? static fn (array $order): string => 'token-of-order-' . $order['id'],
         ];
         foreach ($functions as $name => $function) {

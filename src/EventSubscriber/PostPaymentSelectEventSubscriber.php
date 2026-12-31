@@ -8,7 +8,8 @@ use Doctrine\ORM\EntityManagerInterface;
 use PayPlug\SyliusPayPlugPlugin\Exception\InvalidHostedFieldsSubmissionException;
 use PayPlug\SyliusPayPlugPlugin\Gateway\PayPlugGatewayFactory;
 use PayPlug\SyliusPayPlugPlugin\PaymentProcessing\HostedFieldsCaptureData;
-use PayPlug\SyliusPayPlugPlugin\PaymentProcessing\HostedFieldsCardDetails;
+use PayPlug\SyliusPayPlugPlugin\PaymentProcessing\HostedFieldsCaptureDataFactory;
+use PayPlug\SyliusPayPlugPlugin\PaymentProcessing\HostedFieldsFormFields;
 use PayPlug\SyliusPayPlugPlugin\PaymentProcessing\HostedFieldsPaymentProcessorInterface;
 use Psr\Log\LoggerInterface;
 use Sylius\Abstraction\StateMachine\StateMachineInterface;
@@ -32,22 +33,6 @@ final class PostPaymentSelectEventSubscriber implements EventSubscriberInterface
 
     private const TOKEN_FIELD = 'payplug_integrated_payment_token';
 
-    private const HOSTED_FIELDS_TOKEN_FIELD = 'hostedfields_token';
-
-    private const HOSTED_FIELDS_SELECTED_BRAND_FIELD = 'hostedfields_selected_brand';
-
-    private const HOSTED_FIELDS_SAVE_CARD_FIELD = 'hostedfields_save_card';
-
-    private const HOSTED_FIELDS_LAST4_FIELD = 'hostedfields_last4';
-
-    private const HOSTED_FIELDS_EXP_MONTH_FIELD = 'hostedfields_exp_month';
-
-    private const HOSTED_FIELDS_EXP_YEAR_FIELD = 'hostedfields_exp_year';
-
-    private const HOSTED_FIELDS_COUNTRY_FIELD = 'hostedfields_country';
-
-    private const HOSTED_FIELDS_CARD_HOLDER_NAME_FIELD = 'hostedfields_card_holder_name';
-
     private const INVALID_HOSTED_FIELDS_SUBMISSION_FLASH = 'payplug_sylius_payplug_plugin.error.hosted_fields_submission_invalid';
 
     public function __construct(
@@ -55,6 +40,7 @@ final class PostPaymentSelectEventSubscriber implements EventSubscriberInterface
         private EntityManagerInterface $entityManager,
         private StateMachineInterface $stateMachine,
         private HostedFieldsPaymentProcessorInterface $hostedFieldsPaymentProcessor,
+        private HostedFieldsCaptureDataFactory $captureDataFactory,
         private LoggerInterface $logger,
     ) {
     }
@@ -180,11 +166,11 @@ final class PostPaymentSelectEventSubscriber implements EventSubscriberInterface
 
     private function hasHostedFieldsToken(Request $request): bool
     {
-        if (!$request->request->has(self::HOSTED_FIELDS_TOKEN_FIELD)) {
+        if (!$request->request->has(HostedFieldsFormFields::TOKEN)) {
             return false;
         }
 
-        return '' !== $this->getRequestField($request, self::HOSTED_FIELDS_TOKEN_FIELD);
+        return '' !== $this->getRequestField($request, HostedFieldsFormFields::TOKEN);
     }
 
     private function handleHostedFieldsToken(
@@ -220,18 +206,16 @@ final class PostPaymentSelectEventSubscriber implements EventSubscriberInterface
     private function buildHostedFieldsCaptureData(Request $request): ?HostedFieldsCaptureData
     {
         try {
-            return new HostedFieldsCaptureData(
-                $this->getRequestField($request, self::HOSTED_FIELDS_TOKEN_FIELD),
-                $this->getRequestField($request, self::HOSTED_FIELDS_SELECTED_BRAND_FIELD),
-                'true' === $request->request->get(self::HOSTED_FIELDS_SAVE_CARD_FIELD, 'false'),
-                new HostedFieldsCardDetails(
-                    $this->getRequestField($request, self::HOSTED_FIELDS_LAST4_FIELD),
-                    $this->getOptionalIntRequestField($request, self::HOSTED_FIELDS_EXP_MONTH_FIELD),
-                    $this->getOptionalIntRequestField($request, self::HOSTED_FIELDS_EXP_YEAR_FIELD),
-                    $this->getRequestField($request, self::HOSTED_FIELDS_COUNTRY_FIELD),
-                ),
-                $this->getRequestField($request, self::HOSTED_FIELDS_CARD_HOLDER_NAME_FIELD),
-            );
+            return $this->captureDataFactory->fromFields([
+                HostedFieldsFormFields::TOKEN => $this->getRequestField($request, HostedFieldsFormFields::TOKEN),
+                HostedFieldsFormFields::SELECTED_BRAND => $this->getRequestField($request, HostedFieldsFormFields::SELECTED_BRAND),
+                HostedFieldsFormFields::SAVE_CARD => 'true' === $request->request->get(HostedFieldsFormFields::SAVE_CARD, 'false') ? 'true' : 'false',
+                HostedFieldsFormFields::LAST4 => $this->getRequestField($request, HostedFieldsFormFields::LAST4),
+                HostedFieldsFormFields::EXP_MONTH => $this->getRequestField($request, HostedFieldsFormFields::EXP_MONTH),
+                HostedFieldsFormFields::EXP_YEAR => $this->getRequestField($request, HostedFieldsFormFields::EXP_YEAR),
+                HostedFieldsFormFields::COUNTRY => $this->getRequestField($request, HostedFieldsFormFields::COUNTRY),
+                HostedFieldsFormFields::CARD_HOLDER_NAME => $this->getRequestField($request, HostedFieldsFormFields::CARD_HOLDER_NAME),
+            ]);
         } catch (InvalidHostedFieldsSubmissionException $e) {
             $this->logger->warning('[PayPlug] Hosted Fields submission rejected.', ['reason' => $e->getMessage()]);
 
@@ -273,17 +257,6 @@ final class PostPaymentSelectEventSubscriber implements EventSubscriberInterface
         Assert::string($value);
 
         return $value;
-    }
-
-    /**
-     * Distinguishes a genuinely absent field from a legitimately-fetched 0, unlike a plain
-     * (int) cast on the empty-string default, which would collapse both to the same value.
-     */
-    private function getOptionalIntRequestField(Request $request, string $field): ?int
-    {
-        $value = $this->getRequestField($request, $field);
-
-        return '' === $value ? null : (int) $value;
     }
 
     private function applyToComplete(OrderInterface $order): void

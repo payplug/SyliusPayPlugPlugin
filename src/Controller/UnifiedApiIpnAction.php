@@ -6,7 +6,9 @@ namespace PayPlug\SyliusPayPlugPlugin\Controller;
 
 use PayPlug\SyliusPayPlugPlugin\Gateway\PayPlugGatewayFactory;
 use PayPlug\SyliusPayPlugPlugin\Handler\HostedFieldsWebhookNotificationHandler;
+use PayPlug\SyliusPayPlugPlugin\PaymentReference\PaymentReferenceLookupMissLogger;
 use PayPlug\SyliusPayPlugPlugin\Repository\PaymentRepositoryInterface;
+use PayplugUnifiedCore\Exceptions\ApiException;
 use PayplugUnifiedCore\Exceptions\InvalidNotificationException;
 use Psr\Log\LoggerInterface;
 use Sylius\Component\Core\Model\PaymentInterface;
@@ -67,9 +69,18 @@ class UnifiedApiIpnAction
         }
 
         try {
-            $this->hostedFieldsWebhookNotificationHandler->treat($payment, $input, self::flattenHeaders($request->headers->all()));
+            $this->hostedFieldsWebhookNotificationHandler->treatReceivedNotification($payment, $input, self::flattenHeaders($request->headers->all()));
         } catch (InvalidNotificationException $exception) {
             $this->logger->error('[PayPlug][UPC] Rejected webhook notification.', ['error' => $exception->getMessage()]);
+        } catch (ApiException $exception) {
+            $this->logger->error('[PayPlug][UPC] Webhook notification not applied: the operation could not be read from PayPlug.', [
+                'sylius_payment_id' => $payment->getId(),
+                'hosted_fields_operation_id' => $payment->getDetails()['hosted_fields_operation_id'] ?? null,
+                'error' => $exception->getMessage(),
+                'cause' => $exception->getPrevious()?->getMessage(),
+            ]);
+
+            return new JsonResponse(null, Response::HTTP_SERVICE_UNAVAILABLE);
         }
 
         return new JsonResponse();
@@ -116,6 +127,8 @@ class UnifiedApiIpnAction
                 usleep(self::PAYMENT_RESOLUTION_RETRY_DELAY_MICROSECONDS);
             }
         }
+
+        PaymentReferenceLookupMissLogger::log($this->logger, $id);
 
         return null;
     }

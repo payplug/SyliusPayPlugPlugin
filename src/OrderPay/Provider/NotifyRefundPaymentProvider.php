@@ -4,7 +4,9 @@ declare(strict_types=1);
 
 namespace PayPlug\SyliusPayPlugPlugin\OrderPay\Provider;
 
+use PayPlug\SyliusPayPlugPlugin\PaymentReference\PaymentReferenceLookupMissLogger;
 use PayPlug\SyliusPayPlugPlugin\Repository\PaymentRepositoryInterface;
+use Psr\Log\LoggerInterface;
 use Sylius\Bundle\PaymentBundle\Attribute\AsNotifyPaymentProvider;
 use Sylius\Bundle\PaymentBundle\Provider\NotifyPaymentProviderInterface;
 use Sylius\Component\Payment\Model\PaymentInterface;
@@ -16,6 +18,7 @@ final class NotifyRefundPaymentProvider implements NotifyPaymentProviderInterfac
 {
     public function __construct(
         private PaymentRepositoryInterface $paymentRepository,
+        private LoggerInterface $logger,
     ) {
     }
 
@@ -28,6 +31,10 @@ final class NotifyRefundPaymentProvider implements NotifyPaymentProviderInterfac
         }
 
         $payment = $this->paymentRepository->findOneByPayPlugPaymentId($paymentId);
+        if (null === $payment) {
+            PaymentReferenceLookupMissLogger::log($this->logger, $paymentId);
+        }
+
         if (null === $payment || $payment->getMethod() !== $paymentMethod) {
             throw new \InvalidArgumentException(sprintf('Payment with ID "%s" not found', $paymentId));
         }

@@ -11,6 +11,10 @@ interface PaymentRepositoryInterface extends BasePaymentRepositoryInterface
 {
     public function findAllActiveByGatewayFactoryName(string $gatewayFactoryName): array;
 
+    /**
+     * The payment whose details record $payplugPaymentId: its PayPlug payment id, or the id of its
+     * Unified API creation, refund, capture or cancellation operation. Exact, case-sensitive match.
+     */
     public function findOneByPayPlugPaymentId(string $payplugPaymentId): ?PaymentInterface;
 
     /**

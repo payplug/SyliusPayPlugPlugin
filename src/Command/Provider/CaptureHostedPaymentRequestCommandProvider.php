@@ -7,6 +7,7 @@ namespace PayPlug\SyliusPayPlugPlugin\Command\Provider;
 use PayPlug\SyliusPayPlugPlugin\Command\CaptureAliasPaymentRequest;
 use PayPlug\SyliusPayPlugPlugin\Command\CaptureHostedPaymentRequest;
 use PayPlug\SyliusPayPlugPlugin\Entity\Card;
+use PayPlug\SyliusPayPlugPlugin\Exception\InvalidPaymentRequestPayloadException;
 use PayPlug\SyliusPayPlugPlugin\Resolver\SelectedCardResolver;
 use Sylius\Bundle\PaymentBundle\Command\Offline\CapturePaymentRequest as OfflineCapturePaymentRequest;
 use Sylius\Bundle\PaymentBundle\CommandProvider\PaymentRequestCommandProviderInterface;
@@ -17,12 +18,13 @@ use Sylius\Component\Payment\Model\PaymentRequestInterface;
  * CapturePaymentRequestCommandProvider, when the payment method is `payplug` with Hosted Fields
  * selected (see PayPlugGatewayFactory::isHostedFieldsConfig()).
  *
- * Branches on the *existing* checkout session value PaymentTypeExtension already sets for every
- * PayPlug gateway payment (`payplug_payment_method`, a saved Card id or the sentinel "other") —
- * introduced long before Hosted Fields existed, for the redirected one-click flow, but read here
- * unchanged: it is set regardless of which PayPlug display mode is active. A real card id selects
- * the "pay with an existing alias" path (CaptureAliasPaymentRequest); "other"/no selection falls
- * through to the token-driven Hosted Fields path, unchanged from before this class existed.
+ * Branches on the saved card chosen in the payment request payload (`payplug_card_choice`), or
+ * else on the checkout session value PaymentTypeExtension sets for every PayPlug gateway payment
+ * (`payplug_payment_method`): a saved Card id or the sentinel "other". A real card id selects the
+ * "pay with an existing alias" path (CaptureAliasPaymentRequest); "other"/no selection falls
+ * through to the token-driven Hosted Fields path. An invalid payload or a card this order cannot
+ * use also goes to the alias path, whose handler fails the payment request with the explicit
+ * error instead of paying with a new card.
  */
 final class CaptureHostedPaymentRequestCommandProvider implements PaymentRequestCommandProviderInterface
 {
@@ -39,7 +41,12 @@ final class CaptureHostedPaymentRequestCommandProvider implements PaymentRequest
     public function provide(PaymentRequestInterface $paymentRequest): object
     {
         $details = $paymentRequest->getPayment()->getDetails();
-        $selectedCard = $this->selectedCardResolver->resolve();
+
+        try {
+            $selectedCard = $this->selectedCardResolver->resolve($paymentRequest);
+        } catch (InvalidPaymentRequestPayloadException) {
+            return new CaptureAliasPaymentRequest($paymentRequest->getId());
+        }
 
         if ($this->isAlreadyInFlight($details, $selectedCard)) {
             return new OfflineCapturePaymentRequest($paymentRequest->getId());

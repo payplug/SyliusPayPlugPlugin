@@ -38,7 +38,7 @@ In local environment, the plugin will not work properly because you will not be 
 |        | Version |
 |:-------|:--------|
 | PHP    | ^8.2    |
-| Sylius | ^2.0    |
+| Sylius | ^2.1    |
 
 
 ### With Symfony Flex
@@ -226,6 +226,22 @@ Bancontact, Wero and Scalapay are shown only for the cart amounts and billing co
 ## Scalapay widget
 
 The Scalapay installment widget can be shown on the product page, the cart page and at checkout once the merchant turns it on (it is off by default). You can check the [Scalapay widget documentation](https://github.com/payplug/SyliusPayPlugPlugin/wiki/Scalapay-Widget).
+
+## Headless payment request payload
+
+On the Shop API, the shopper's Oney installment plan and saved card are sent in the `payload` of the payment request, checked against a strict contract per payment method. You can check the [Headless payment request payload documentation](https://github.com/payplug/SyliusPayPlugPlugin/wiki/Headless-Payment-Request-Payload).
+
+## Front return URLs
+
+A decoupled front can send `return_url` and `cancel_url` in the payload of a Shop API payment request, so the shopper lands back on the front after paying or cancelling. The URLs each channel accepts are configured under `pay_plug_sylius_pay_plug.headless.allowed_return_urls`. You can check the configuration, the payload contract and what the front does on return in [UPGRADE.md](UPGRADE.md#front-return-and-cancel-urls-pre-3955).
+
+## Card payments on the Shop API
+
+A decoupled front can pay with Hosted Fields or Integrated Payment through the Shop API alone, without the Twig checkout. You can check the payloads, the errors and how to display the 3-D Secure page safely in [UPGRADE.md](UPGRADE.md#card-payments-on-the-shop-api-pre-3959).
+
+## Oney and Scalapay on the Shop API
+
+A decoupled front can read the Oney eligibility and simulation of a cart, and the Scalapay widget settings, as JSON from the Shop API. You can check the routes, the response shapes and the reason codes in [UPGRADE.md](UPGRADE.md#oney-and-scalapay-on-the-shop-api-pre-3960).
 
 ## Doc
 - [Development](https://github.com/payplug/SyliusPayPlugPlugin/wiki/Development)

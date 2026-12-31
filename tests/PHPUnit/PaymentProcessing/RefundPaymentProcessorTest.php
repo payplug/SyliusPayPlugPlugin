@@ -281,8 +281,8 @@ final class RefundPaymentProcessorTest extends TestCase
      * A full refund now records the refund's own operation id under $details['refunds'] (with a
      * null internal_id, since there's no Sylius RefundPayment/$refundId in this flow) — otherwise
      * HostedFieldsWebhookNotificationHandler could never resolve the payment for the async webhook
-     * confirming this refund, since PaymentRepository::findOneByPayPlugPaymentId() matches on
-     * ids present somewhere in Payment::details.
+     * confirming this refund, since PaymentRepository::findOneByPayPlugPaymentId() only resolves
+     * the ids recorded in Payment::details.
      */
     public function testProcess_hostedFields_recordsTheRefundOperationIdInDetails(): void
     {

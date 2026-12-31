@@ -4,11 +4,14 @@ declare(strict_types=1);
 
 namespace Tests\PayPlug\SyliusPayPlugPlugin\PHPUnit\Handler;
 
-use Doctrine\DBAL\Exception\UniqueConstraintViolationException;
+use Doctrine\DBAL\Connection;
+use Doctrine\DBAL\Platforms\MySQLPlatform;
+use Doctrine\ORM\Configuration;
 use Doctrine\ORM\EntityManagerInterface;
 use Doctrine\Persistence\ManagerRegistry;
 use Payplug\Resource\Payment as PayplugPayment;
 use PayPlug\SyliusPayPlugPlugin\ApiClient\PayPlugApiClientInterface;
+use PayPlug\SyliusPayPlugPlugin\Card\CardInserterInterface;
 use PayPlug\SyliusPayPlugPlugin\Entity\Card;
 use PayPlug\SyliusPayPlugPlugin\Gateway\OneyGatewayFactory;
 use PayPlug\SyliusPayPlugPlugin\Handler\PaymentNotificationHandler;
@@ -24,6 +27,7 @@ use Sylius\Component\Resource\Repository\RepositoryInterface;
 use Symfony\Component\HttpFoundation\RequestStack;
 use Symfony\Component\Lock\LockFactory;
 use Symfony\Component\Lock\SharedLockInterface;
+use Tests\PayPlug\SyliusPayPlugPlugin\PHPUnit\Support\CardMetadata;
 
 final class PaymentNotificationHandlerTest extends TestCase
 {
@@ -279,25 +283,32 @@ final class PaymentNotificationHandlerTest extends TestCase
         // No existing card in repo
         $this->payplugCardRepository->method('findOneBy')->willReturn(null);
 
-        $card = $this->createMock(Card::class);
-        $card->method('setCustomer')->willReturnSelf();
-        $card->method('setPaymentMethod')->willReturnSelf();
-        $card->method('setExternalId')->willReturnSelf();
-        $card->method('setBrand')->willReturnSelf();
-        $card->method('setCountryCode')->willReturnSelf();
-        $card->method('setLast4')->willReturnSelf();
-        $card->method('setExpirationMonth')->willReturnSelf();
-        $card->method('setExpirationYear')->willReturnSelf();
-        $card->method('setIsLive')->willReturnSelf();
+        $card = new Card();
 
         $this->payplugCardFactory->method('createNew')->willReturn($card);
-        $this->payplugCardRepository->expects(self::once())->method('add')->with($card);
+        $this->cardConnection()->expects(self::once())->method('executeStatement')
+            ->with(
+                self::stringEndsWith('ON DUPLICATE KEY UPDATE id = id'),
+                self::callback(static fn (array $params): bool => \in_array('card_external_123', $params, true)),
+                self::anything(),
+            )
+            ->willReturn(1);
+        $this->payplugCardRepository->expects(self::never())->method('add');
 
         $details = new \ArrayObject(['status' => PayPlugApiClientInterface::STATUS_CREATED]);
 
         $this->handler->treat($payment, $paymentResource, $details);
 
         self::assertSame(PayPlugApiClientInterface::STATUS_CAPTURED, $details['status']);
+        self::assertSame($customer, $card->getCustomer());
+        self::assertSame($paymentMethod, $card->getPaymentMethod());
+        self::assertSame('card_external_123', $card->getExternalId());
+        self::assertSame('Visa', $card->getBrand());
+        self::assertSame('FR', $card->getCountryCode());
+        self::assertSame('4242', $card->getLast4());
+        self::assertSame(12, $card->getExpirationMonth());
+        self::assertSame(2030, $card->getExpirationYear());
+        self::assertTrue($card->isLive());
     }
 
     // -------------------------------------------------------------------------
@@ -325,7 +336,7 @@ final class PaymentNotificationHandlerTest extends TestCase
             'created_at' => time(),
         ]);
 
-        $this->payplugCardRepository->expects(self::never())->method('add');
+        $this->managerRegistry->expects(self::never())->method('getManagerForClass');
         $this->payplugCardFactory->expects(self::never())->method('createNew');
 
         $details = new \ArrayObject(['status' => PayPlugApiClientInterface::STATUS_CREATED]);
@@ -335,15 +346,15 @@ final class PaymentNotificationHandlerTest extends TestCase
     }
 
     // -------------------------------------------------------------------------
-    // treat() — card saving: concurrent save for the same alias does not throw
+    // treat() — card saving: concurrent save for the same alias is a no-op
     // -------------------------------------------------------------------------
 
     /**
      * Two payments notified concurrently for the same card alias can both pass the findOneBy()
-     * guard before either commits; the DB-level unique constraint then rejects the second add().
-     * Verifies that race is swallowed rather than propagated as an uncaught exception.
+     * guard before either commits; the conditional insert of the second one then stores nothing.
+     * Verifies the payment is still captured and the entity manager is left alone.
      */
-    public function testTreat_whenAddLosesARaceAgainstAConcurrentSaveForTheSameAlias_doesNotThrow(): void
+    public function testTreat_whenAConcurrentSaveStoredTheAliasFirst_capturesWithoutResettingTheManager(): void
     {
         $lock = $this->buildLock();
         $this->lockFactory->method('createLock')->willReturn($lock);
@@ -366,27 +377,74 @@ final class PaymentNotificationHandlerTest extends TestCase
 
         $this->payplugCardRepository->method('findOneBy')->willReturn(null);
 
-        $card = $this->createMock(Card::class);
-        $card->method('setCustomer')->willReturnSelf();
-        $card->method('setPaymentMethod')->willReturnSelf();
-        $card->method('setExternalId')->willReturnSelf();
-        $card->method('setBrand')->willReturnSelf();
-        $card->method('setCountryCode')->willReturnSelf();
-        $card->method('setLast4')->willReturnSelf();
-        $card->method('setExpirationMonth')->willReturnSelf();
-        $card->method('setExpirationYear')->willReturnSelf();
-        $card->method('setIsLive')->willReturnSelf();
+        $card = new Card();
 
         $this->payplugCardFactory->method('createNew')->willReturn($card);
-        $this->payplugCardRepository->method('add')->with($card)
-            ->willThrowException($this->createMock(UniqueConstraintViolationException::class));
-        $this->managerRegistry->expects(self::once())->method('resetManager');
+        $this->cardConnection()->expects(self::once())->method('executeStatement')->willReturn(0);
+        $this->payplugCardRepository->expects(self::never())->method('add');
+        $this->managerRegistry->expects(self::never())->method('resetManager');
 
         $details = new \ArrayObject(['status' => PayPlugApiClientInterface::STATUS_CREATED]);
 
         $this->handler->treat($payment, $paymentResource, $details);
 
         self::assertSame(PayPlugApiClientInterface::STATUS_CAPTURED, $details['status']);
+    }
+
+    // -------------------------------------------------------------------------
+    // treat() — card saving: an injected CardInserterInterface is the one used
+    // -------------------------------------------------------------------------
+
+    /**
+     * A host can decorate or replace CardInserterInterface: the container hands the service to the
+     * optional last constructor argument. Verifies the card is saved through that service, and
+     * that the fallback built from the manager registry is not used.
+     */
+    public function testTreat_withAnInjectedCardInserter_savesTheCardThroughIt(): void
+    {
+        $cardInserter = $this->createMock(CardInserterInterface::class);
+        $handler = new PaymentNotificationHandler(
+            $this->logger,
+            $this->payplugCardRepository,
+            $this->payplugCardFactory,
+            $this->customerRepository,
+            $this->entityManager,
+            $this->lockFactory,
+            $this->requestStack,
+            $this->managerRegistry,
+            $cardInserter,
+        );
+
+        $lock = $this->buildLock();
+        $this->lockFactory->method('createLock')->willReturn($lock);
+
+        $customer = $this->createMock(CustomerInterface::class);
+        $this->customerRepository->method('find')->with(5)->willReturn($customer);
+
+        $payment = $this->createMock(PaymentInterface::class);
+        $payment->method('getMethod')->willReturn($this->createMock(PaymentMethodInterface::class));
+        $this->entityManager->method('refresh');
+
+        $paymentResource = $this->buildPayment([
+            'id' => 'pay_009',
+            'is_paid' => true,
+            'is_live' => true,
+            'created_at' => time(),
+            'metadata' => ['customer_id' => 5],
+            'card' => ['id' => 'card_external_injected', 'brand' => 'Visa', 'country' => 'FR', 'last4' => '4242', 'exp_month' => 12, 'exp_year' => 2030],
+        ]);
+
+        $this->payplugCardRepository->method('findOneBy')->willReturn(null);
+
+        $card = new Card();
+        $this->payplugCardFactory->method('createNew')->willReturn($card);
+
+        $cardInserter->expects(self::once())->method('insertIfAbsent')->with($card)->willReturn(true);
+        $this->managerRegistry->expects(self::never())->method('getManagerForClass');
+
+        $handler->treat($payment, $paymentResource, new \ArrayObject(['status' => PayPlugApiClientInterface::STATUS_CREATED]));
+
+        self::assertSame('card_external_injected', $card->getExternalId());
     }
 
     // -------------------------------------------------------------------------
@@ -423,7 +481,7 @@ final class PaymentNotificationHandlerTest extends TestCase
         $this->payplugCardRepository->method('findOneBy')->willReturn($existingCard);
 
         $this->payplugCardFactory->expects(self::never())->method('createNew');
-        $this->payplugCardRepository->expects(self::never())->method('add');
+        $this->managerRegistry->expects(self::never())->method('getManagerForClass');
 
         $details = new \ArrayObject(['status' => PayPlugApiClientInterface::STATUS_CREATED]);
         $this->handler->treat($payment, $paymentResource, $details);
@@ -432,6 +490,23 @@ final class PaymentNotificationHandlerTest extends TestCase
     // -------------------------------------------------------------------------
     // Helpers
     // -------------------------------------------------------------------------
+
+    /**
+     * The MySQL connection the handler inserts cards through, reached via the manager registry.
+     */
+    private function cardConnection(): Connection&MockObject
+    {
+        $connection = $this->createMock(Connection::class);
+        $connection->method('getDatabasePlatform')->willReturn(new MySQLPlatform());
+
+        $entityManager = $this->createMock(EntityManagerInterface::class);
+        $entityManager->method('getConnection')->willReturn($connection);
+        $entityManager->method('getConfiguration')->willReturn(new Configuration());
+        $entityManager->method('getClassMetadata')->with(Card::class)->willReturn(CardMetadata::load());
+        $this->managerRegistry->method('getManagerForClass')->with(Card::class)->willReturn($entityManager);
+
+        return $connection;
+    }
 
     private function buildLock(): SharedLockInterface&MockObject
     {

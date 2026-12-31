@@ -19,6 +19,7 @@ use PayPlug\SyliusPayPlugPlugin\ApiClient\PayPlugApiClientInterface;
 use PayPlug\SyliusPayPlugPlugin\Controller\IntegratedPaymentController;
 use PayPlug\SyliusPayPlugPlugin\Creator\PayPlugPaymentDataCreator;
 use PayPlug\SyliusPayPlugPlugin\Exception\GatewayConfigurationException;
+use PayPlug\SyliusPayPlugPlugin\Exception\InvalidPaymentRequestPayloadException;
 use PayPlug\SyliusPayPlugPlugin\Gateway\BancontactGatewayFactory;
 use PayPlug\SyliusPayPlugPlugin\Gateway\PayPlugGatewayFactory;
 use Payum\Core\Bridge\Spl\ArrayObject;
@@ -35,6 +36,7 @@ use Sylius\Component\Order\Context\CartContextInterface;
 use Sylius\Component\Payment\Model\GatewayConfigInterface;
 use Sylius\Component\Resource\Repository\RepositoryInterface;
 use Symfony\Component\DependencyInjection\Container;
+use Symfony\Component\HttpFoundation\JsonResponse;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\RequestStack;
 use Symfony\Component\HttpFoundation\Session\Session;
@@ -317,6 +319,25 @@ final class IntegratedPaymentControllerTest extends TestCase
             ['order_id' => 3, 'payment_id' => 7],
             ['order_id' => 3, 'payment_id' => 7, 'payplug_payment_id' => 'pay_1'],
         ], array_column($logger->records, 'context'));
+    }
+
+    public function testInitPayment_refusesASavedCardTheOrderCannotUseWithA422AndCreatesNoPayment(): void
+    {
+        $this->paymentMethodRepository->method('find')->with(42)->willReturn($this->payPlugPaymentMethod(channelCode: 'WEB_FR'));
+        $payment = $this->givenCartOnChannel('WEB_FR');
+
+        $this->paymentDataCreator->method('create')->willThrowException(
+            InvalidPaymentRequestPayloadException::single(InvalidPaymentRequestPayloadException::CARD_NOT_AVAILABLE, 'payload.payplug_card_choice'),
+        );
+        $this->givenApiClient()->expects(self::never())->method('createPayment');
+        $payment->expects(self::never())->method('setDetails');
+        $this->entityManager->expects(self::never())->method('flush');
+
+        $response = $this->controller->initPaymentAction($this->initRequest(), 42);
+
+        self::assertInstanceOf(JsonResponse::class, $response);
+        self::assertSame(422, $response->getStatusCode());
+        self::assertSame(['error' => 'payload.card_not_available'], json_decode((string) $response->getContent(), true));
     }
 
     public function testInitPayment_isReachableByPostOnly(): void

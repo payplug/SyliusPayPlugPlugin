@@ -7,12 +7,16 @@ namespace Tests\PayPlug\SyliusPayPlugPlugin\PHPUnit\Creator;
 use Doctrine\Common\Collections\ArrayCollection;
 use PayPlug\SyliusPayPlugPlugin\Checker\CanSaveCardCheckerInterface;
 use PayPlug\SyliusPayPlugPlugin\Checker\PayplugFeatureChecker;
+use PayPlug\SyliusPayPlugPlugin\Checker\SavedCardAccessChecker;
 use PayPlug\SyliusPayPlugPlugin\Creator\PayPlugPaymentDataCreator;
 use PayPlug\SyliusPayPlugPlugin\Entity\Card;
+use PayPlug\SyliusPayPlugPlugin\Exception\InvalidPaymentRequestPayloadException;
 use PayPlug\SyliusPayPlugPlugin\Gateway\BancontactGatewayFactory;
 use PayPlug\SyliusPayPlugPlugin\Gateway\OneyGatewayFactory;
 use PayPlug\SyliusPayPlugPlugin\Gateway\PayPlugGatewayFactory;
 use PayPlug\SyliusPayPlugPlugin\Gateway\WeroGatewayFactory;
+use PayPlug\SyliusPayPlugPlugin\PaymentRequest\CheckoutSessionReader;
+use PayPlug\SyliusPayPlugPlugin\PaymentRequest\PaymentRequestPayload;
 use PHPUnit\Framework\MockObject\MockObject;
 use PHPUnit\Framework\TestCase;
 use Sylius\Component\Core\Model\AddressInterface;
@@ -27,8 +31,11 @@ use Sylius\Component\Core\Model\ShipmentInterface;
 use Sylius\Component\Core\Model\ShippingMethodInterface;
 use Sylius\Component\Payment\Model\GatewayConfigInterface;
 use Sylius\Component\Resource\Repository\RepositoryInterface;
+use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\RequestStack;
+use Symfony\Component\HttpFoundation\Session\Session;
 use Symfony\Component\HttpFoundation\Session\SessionInterface;
+use Symfony\Component\HttpFoundation\Session\Storage\MockArraySessionStorage;
 use Symfony\Component\Routing\Generator\UrlGeneratorInterface;
 
 final class PayPlugPaymentDataCreatorTest extends TestCase
@@ -37,7 +44,9 @@ final class PayPlugPaymentDataCreatorTest extends TestCase
 
     private RepositoryInterface&MockObject $payplugCardRepository;
 
-    private RequestStack&MockObject $requestStack;
+    private RequestStack $requestStack;
+
+    private SessionInterface $session;
 
     private PayplugFeatureChecker&MockObject $payplugFeatureChecker;
 
@@ -49,14 +58,18 @@ final class PayPlugPaymentDataCreatorTest extends TestCase
     {
         $this->canSaveCardChecker = $this->createMock(CanSaveCardCheckerInterface::class);
         $this->payplugCardRepository = $this->createMock(RepositoryInterface::class);
-        $this->requestStack = $this->createMock(RequestStack::class);
+        $this->session = new Session(new MockArraySessionStorage());
+        $request = new Request();
+        $request->setSession($this->session);
+        $this->requestStack = new RequestStack();
+        $this->requestStack->push($request);
         $this->payplugFeatureChecker = $this->createMock(PayplugFeatureChecker::class);
         $this->urlGenerator = $this->createMock(UrlGeneratorInterface::class);
 
         $this->creator = new PayPlugPaymentDataCreator(
             $this->canSaveCardChecker,
-            $this->payplugCardRepository,
-            $this->requestStack,
+            new SavedCardAccessChecker($this->payplugCardRepository, $this->payplugFeatureChecker),
+            new CheckoutSessionReader($this->requestStack),
             $this->payplugFeatureChecker,
             $this->urlGenerator,
         );
@@ -365,10 +378,6 @@ final class PayPlugPaymentDataCreatorTest extends TestCase
         $this->canSaveCardChecker->method('isAllowed')->willReturn(true);
         $this->payplugFeatureChecker->method('isDeferredCaptureEnabled')->willReturn(false);
 
-        $session = $this->createMock(SessionInterface::class);
-        $session->method('get')->with('payplug_payment_method')->willReturn(null);
-        $this->requestStack->method('getSession')->willReturn($session);
-
         $details = $this->creator->create($payment);
 
         self::assertTrue($details['allow_save_card']);
@@ -384,9 +393,7 @@ final class PayPlugPaymentDataCreatorTest extends TestCase
         $this->canSaveCardChecker->method('isAllowed')->willReturn(true);
         $this->payplugFeatureChecker->method('isDeferredCaptureEnabled')->willReturn(false);
 
-        $session = $this->createMock(SessionInterface::class);
-        $session->method('get')->with('payplug_payment_method')->willReturn('other');
-        $this->requestStack->method('getSession')->willReturn($session);
+        $this->session->set('payplug_payment_method', 'other');
 
         $details = $this->creator->create($payment);
 
@@ -401,15 +408,13 @@ final class PayPlugPaymentDataCreatorTest extends TestCase
     {
         $payment = $this->buildMinimalPaymentWithGateway(PayPlugGatewayFactory::FACTORY_NAME);
         $this->canSaveCardChecker->method('isAllowed')->willReturn(true);
+        $this->payplugFeatureChecker->method('isOneClickEnabled')->willReturn(true);
         $this->payplugFeatureChecker->method('isDeferredCaptureEnabled')->willReturn(false);
 
-        $session = $this->createMock(SessionInterface::class);
-        $session->method('get')->with('payplug_payment_method')->willReturn('42');
-        $this->requestStack->method('getSession')->willReturn($session);
+        $this->session->set('payplug_payment_method', '42');
 
-        $card = $this->createMock(Card::class);
-        $card->method('getExternalId')->willReturn('card_ext_id_xyz');
-        $this->payplugCardRepository->method('find')->with('42')->willReturn($card);
+        $card = $this->ownedCard($payment, 'card_ext_id_xyz');
+        $this->payplugCardRepository->method('find')->with(42)->willReturn($card);
 
         $details = $this->creator->create($payment);
 
@@ -427,16 +432,135 @@ final class PayPlugPaymentDataCreatorTest extends TestCase
         $this->canSaveCardChecker->method('isAllowed')->willReturn(true);
         $this->payplugFeatureChecker->method('isDeferredCaptureEnabled')->willReturn(false);
 
-        $session = $this->createMock(SessionInterface::class);
-        $session->method('get')->with('payplug_payment_method')->willReturn('99');
-        $this->requestStack->method('getSession')->willReturn($session);
+        $this->session->set('payplug_payment_method', '99');
 
-        $this->payplugCardRepository->method('find')->with('99')->willReturn(null);
+        $this->payplugCardRepository->method('find')->with(99)->willReturn(null);
 
         $details = $this->creator->create($payment);
 
         self::assertArrayNotHasKey('payment_method', $details->getArrayCopy());
         self::assertArrayNotHasKey('initiator', $details->getArrayCopy());
+    }
+
+    /**
+     * Shop API: the saved card chosen in the payload is sent as the payment method, with the payer
+     * as initiator, without any customer context (as in a messenger worker).
+     */
+    public function testCreate_payplugGatewayWithPayloadCard_paysWithTheSavedCard(): void
+    {
+        $payment = $this->buildMinimalPaymentWithGateway(PayPlugGatewayFactory::FACTORY_NAME);
+        $this->makeTheRequestStateless();
+        $this->canSaveCardChecker->method('isAllowed')->willReturn(false);
+        $this->payplugFeatureChecker->method('isOneClickEnabled')->willReturn(true);
+        $this->payplugCardRepository->method('find')->with(5)->willReturn($this->ownedCard($payment, 'card_alias_5'));
+
+        $details = $this->creator->create($payment, [], new PaymentRequestPayload(payplugCardChoice: '5'));
+
+        self::assertSame('card_alias_5', $details['payment_method']);
+        self::assertSame('PAYER', $details['initiator']);
+        self::assertFalse($details['allow_save_card']);
+    }
+
+    public function testCreate_payplugGatewayWithPayloadCardOfAnotherCustomer_isRefused(): void
+    {
+        $payment = $this->buildMinimalPaymentWithGateway(PayPlugGatewayFactory::FACTORY_NAME);
+        $this->payplugFeatureChecker->method('isOneClickEnabled')->willReturn(true);
+        $card = $this->ownedCard($payment, 'card_alias_5')->setCustomer($this->createMock(CustomerInterface::class));
+        $this->payplugCardRepository->method('find')->willReturn($card);
+
+        $this->expectPayloadViolation(InvalidPaymentRequestPayloadException::CARD_NOT_AVAILABLE);
+
+        $this->creator->create($payment, [], new PaymentRequestPayload(payplugCardChoice: '5'));
+    }
+
+    public function testCreate_payplugGatewayWithPayloadCardOfAnotherMethod_isRefused(): void
+    {
+        $payment = $this->buildMinimalPaymentWithGateway(PayPlugGatewayFactory::FACTORY_NAME);
+        $this->payplugFeatureChecker->method('isOneClickEnabled')->willReturn(true);
+        $card = $this->ownedCard($payment, 'card_alias_5')->setPaymentMethod($this->createMock(PaymentMethodInterface::class));
+        $this->payplugCardRepository->method('find')->willReturn($card);
+
+        $this->expectPayloadViolation(InvalidPaymentRequestPayloadException::CARD_NOT_AVAILABLE);
+
+        $this->creator->create($payment, [], new PaymentRequestPayload(payplugCardChoice: '5'));
+    }
+
+    public function testCreate_payplugGatewayWithUnknownPayloadCard_isRefused(): void
+    {
+        $payment = $this->buildMinimalPaymentWithGateway(PayPlugGatewayFactory::FACTORY_NAME);
+        $this->payplugFeatureChecker->method('isOneClickEnabled')->willReturn(true);
+        $this->payplugCardRepository->method('find')->willReturn(null);
+
+        $this->expectPayloadViolation(InvalidPaymentRequestPayloadException::CARD_NOT_AVAILABLE);
+
+        $this->creator->create($payment, [], new PaymentRequestPayload(payplugCardChoice: '5'));
+    }
+
+    public function testCreate_payplugGatewayWithPayloadCardOnAGuestOrder_requiresACustomer(): void
+    {
+        $payment = $this->buildMinimalPaymentWithGateway(PayPlugGatewayFactory::FACTORY_NAME, createdByGuest: true);
+        $this->payplugFeatureChecker->method('isOneClickEnabled')->willReturn(true);
+        $this->payplugCardRepository->expects(self::never())->method('find');
+
+        $this->expectPayloadViolation(InvalidPaymentRequestPayloadException::CARD_REQUIRES_CUSTOMER);
+
+        $this->creator->create($payment, [], new PaymentRequestPayload(payplugCardChoice: '5'));
+    }
+
+    public function testCreate_payplugGatewayWithPayloadCardWhileOneClickIsDisabled_isRefused(): void
+    {
+        $payment = $this->buildMinimalPaymentWithGateway(PayPlugGatewayFactory::FACTORY_NAME);
+        $this->payplugFeatureChecker->method('isOneClickEnabled')->willReturn(false);
+        $this->payplugCardRepository->expects(self::never())->method('find');
+
+        $this->expectPayloadViolation(InvalidPaymentRequestPayloadException::CARD_NOT_AVAILABLE);
+
+        $this->creator->create($payment, [], new PaymentRequestPayload(payplugCardChoice: '5'));
+    }
+
+    public function testCreate_payplugGatewayWithPayloadOther_isANewCardEvenWhenTheSessionHoldsOne(): void
+    {
+        $payment = $this->buildMinimalPaymentWithGateway(PayPlugGatewayFactory::FACTORY_NAME);
+        $this->canSaveCardChecker->method('isAllowed')->willReturn(true);
+        $this->session->set('payplug_payment_method', '42');
+        $this->payplugCardRepository->expects(self::never())->method('find');
+
+        $details = $this->creator->create($payment, [], new PaymentRequestPayload(payplugCardChoice: 'other'));
+
+        self::assertTrue($details['allow_save_card']);
+        self::assertArrayNotHasKey('initiator', $details->getArrayCopy());
+    }
+
+    public function testCreate_payplugGatewayOnTheShopApiWithoutPayload_readsNoSessionAndOffersToSaveTheCard(): void
+    {
+        $payment = $this->buildMinimalPaymentWithGateway(PayPlugGatewayFactory::FACTORY_NAME);
+        $this->makeTheRequestStateless();
+        $this->session->set('payplug_payment_method', '42');
+        $this->canSaveCardChecker->method('isAllowed')->willReturn(true);
+        $this->payplugCardRepository->expects(self::never())->method('find');
+
+        $details = $this->creator->create($payment, [], PaymentRequestPayload::empty());
+
+        self::assertTrue($details['allow_save_card']);
+        self::assertArrayNotHasKey('initiator', $details->getArrayCopy());
+    }
+
+    /**
+     * Twig checkout: the session card id comes from a free text field, so it is checked against
+     * the paying customer too.
+     */
+    public function testCreate_payplugGatewayWithSessionCardOfAnotherCustomer_isRefused(): void
+    {
+        $payment = $this->buildMinimalPaymentWithGateway(PayPlugGatewayFactory::FACTORY_NAME);
+        $this->canSaveCardChecker->method('isAllowed')->willReturn(true);
+        $this->payplugFeatureChecker->method('isOneClickEnabled')->willReturn(true);
+        $this->session->set('payplug_payment_method', '42');
+        $card = $this->ownedCard($payment, 'card_alias_42')->setCustomer($this->createMock(CustomerInterface::class));
+        $this->payplugCardRepository->method('find')->with(42)->willReturn($card);
+
+        $this->expectPayloadViolation(InvalidPaymentRequestPayloadException::CARD_NOT_AVAILABLE);
+
+        $this->creator->create($payment);
     }
 
     /**
@@ -467,11 +591,7 @@ final class PayPlugPaymentDataCreatorTest extends TestCase
     {
         $payment = $this->buildMinimalPaymentWithGateway(OneyGatewayFactory::FACTORY_NAME);
 
-        $session = $this->createMock(SessionInterface::class);
-        $session->method('get')
-            ->with('oney_payment_method', 'oney_x3_with_fees')
-            ->willReturn('oney_x3_with_fees');
-        $this->requestStack->method('getSession')->willReturn($session);
+        $this->session->set('oney_payment_method', 'oney_x3_with_fees');
 
         $details = $this->creator->create($payment);
 
@@ -480,6 +600,63 @@ final class PayPlugPaymentDataCreatorTest extends TestCase
         self::assertArrayNotHasKey('amount', $details->getArrayCopy());
         self::assertSame(1000, $details['authorized_amount']);
         self::assertArrayHasKey('payment_context', $details->getArrayCopy());
+    }
+
+    /**
+     * The shopper chose x4 in the payment request payload: PayPlug receives x4, even when the
+     * session holds another choice.
+     */
+    public function testCreate_oneyGatewayWithPayloadChoice_sendsThePayloadChoice(): void
+    {
+        $payment = $this->buildMinimalPaymentWithGateway(OneyGatewayFactory::FACTORY_NAME);
+        $this->session->set('oney_payment_method', 'oney_x3_with_fees');
+
+        $details = $this->creator->create($payment, [], new PaymentRequestPayload(oneyPaymentChoice: 'oney_x4_with_fees'));
+
+        self::assertSame('oney_x4_with_fees', $details['payment_method']);
+    }
+
+    public function testCreate_oneyGatewayWithPayloadChoiceOnTheShopApi_sendsItWithoutTouchingTheSession(): void
+    {
+        $payment = $this->buildMinimalPaymentWithGateway(OneyGatewayFactory::FACTORY_NAME);
+        $this->makeTheRequestStateless();
+
+        $details = $this->creator->create($payment, [], new PaymentRequestPayload(oneyPaymentChoice: 'oney_x4_with_fees'));
+
+        self::assertSame('oney_x4_with_fees', $details['payment_method']);
+        self::assertFalse($this->session->isStarted());
+    }
+
+    public function testCreate_oneyGatewayWithoutChoiceOnTheShopApi_isRefusedInsteadOfDefaultingToX3(): void
+    {
+        $payment = $this->buildMinimalPaymentWithGateway(OneyGatewayFactory::FACTORY_NAME);
+        $this->makeTheRequestStateless();
+
+        $this->expectPayloadViolation(InvalidPaymentRequestPayloadException::ONEY_CHOICE_REQUIRED);
+
+        $this->creator->create($payment, [], PaymentRequestPayload::empty());
+    }
+
+    public function testCreate_oneyGatewayWithoutChoiceInAWorker_isRefused(): void
+    {
+        $payment = $this->buildMinimalPaymentWithGateway(OneyGatewayFactory::FACTORY_NAME);
+        $this->requestStack->pop();
+
+        $this->expectPayloadViolation(InvalidPaymentRequestPayloadException::ONEY_CHOICE_REQUIRED);
+
+        $this->creator->create($payment);
+    }
+
+    /**
+     * Twig checkout with a session that holds no Oney choice keeps the x3 default.
+     */
+    public function testCreate_oneyGatewayWithAnEmptySession_keepsTheX3Default(): void
+    {
+        $payment = $this->buildMinimalPaymentWithGateway(OneyGatewayFactory::FACTORY_NAME);
+
+        $details = $this->creator->create($payment);
+
+        self::assertSame('oney_x3_with_fees', $details['payment_method']);
     }
 
     // -------------------------------------------------------------------------
@@ -615,7 +792,7 @@ final class PayPlugPaymentDataCreatorTest extends TestCase
         return $payment;
     }
 
-    private function buildMinimalPaymentWithGateway(string $factoryName): PaymentInterface
+    private function buildMinimalPaymentWithGateway(string $factoryName, bool $createdByGuest = false): PaymentInterface
     {
         $customer = $this->createMock(CustomerInterface::class);
         $customer->method('getId')->willReturn(1);
@@ -658,6 +835,7 @@ final class PayPlugPaymentDataCreatorTest extends TestCase
         $order->method('getItems')->willReturn(new ArrayCollection([$orderItem]));
         $order->method('getShipments')->willReturn(new ArrayCollection([$shipment]));
         $order->method('getItemUnits')->willReturn($itemUnitsCollection);
+        $order->method('isCreatedByGuest')->willReturn($createdByGuest);
 
         $gatewayConfig = $this->createMock(GatewayConfigInterface::class);
         $gatewayConfig->method('getFactoryName')->willReturn($factoryName);
@@ -672,6 +850,27 @@ final class PayPlugPaymentDataCreatorTest extends TestCase
         $payment->method('getMethod')->willReturn($paymentMethod);
 
         return $payment;
+    }
+
+    private function ownedCard(PaymentInterface $payment, string $externalId): Card
+    {
+        $customer = $payment->getOrder()?->getCustomer();
+        $method = $payment->getMethod();
+        self::assertInstanceOf(CustomerInterface::class, $customer);
+        self::assertInstanceOf(PaymentMethodInterface::class, $method);
+
+        return (new Card())->setExternalId($externalId)->setCustomer($customer)->setPaymentMethod($method);
+    }
+
+    private function makeTheRequestStateless(): void
+    {
+        $this->requestStack->getCurrentRequest()?->attributes->set('_stateless', true);
+    }
+
+    private function expectPayloadViolation(string $code): void
+    {
+        $this->expectException(InvalidPaymentRequestPayloadException::class);
+        $this->expectExceptionMessage($code);
     }
 
     private function buildAddress(int $id, string $countryCode, ?string $phone): AddressInterface

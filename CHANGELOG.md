@@ -5,10 +5,40 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.5.0] - Unreleased
+
+### Added
+- Headless: the Shop API exposes the PayPlug payment configuration a decoupled front needs
+- Headless: shoppers can return to the front URLs allowed for the channel after paying or cancelling
+- Headless: the payment request response carries the payment outcome
+- Headless: the Oney installment plan and the saved card can be chosen in the payment request
+  payload
+- Headless: card payments with Hosted Fields and Integrated Payment are accepted through the Shop
+  API
+- Headless: the Apple Pay routes can be used without a session
+- Headless: the Shop API exposes the data needed to offer Oney and Scalapay installments
+
+### Changed
+- Sylius 2.1 or later is required: Sylius 2.0 is no longer supported
+
+### Fixed
+- Payment and refund notifications find their payment on PostgreSQL, through an indexed table that
+  also speeds up the lookup on MySQL and MariaDB
+- An order is only looked up by id when the payment reference is a plain positive integer
+- The plugin migrations run on PostgreSQL
+- The PostgreSQL tables match the Doctrine mapping after the migrations
+- Saving a card already saved by a concurrent payment no longer fails the payment update
+- The outcome of a notified Hosted Fields payment request is read back from PayPlug before it is
+  applied
+- Hosted Fields payment, refund, capture and cancellation notifications are confirmed with PayPlug
+  before they are applied
+- A Hosted Fields refund confirmation no longer triggers a second refund
+
 ## [2.0.0] - Unreleased
 
 ### Added
-- Support for Sylius v2.0+
+- Support for Sylius v2.1+
+- Support for Sylius 2.3 (PHP 8.3+)
 - PHP 8.2+ compatibility
 - Use Payment Request API from Sylius
 - New Unified Authentication System (OAuth2)
@@ -29,6 +59,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   admin form
 - `payplug:ppro:refresh` console command, to store the PayPlug limits of every PPRO payment method
   once after the upgrade
+- `payplug:payment-references:rebuild` console command, to rebuild the PayPlug payment references
+  from the payment details if a notification for an older payment is not recognised after the upgrade
 - **Scalapay widget** (Scalapay widget v5, CCD2) on the product page, the cart page and under the
   Scalapay payment method at checkout (shown while it is selected), with the merchant token read
   from the PayPlug account; off by default, each page can be turned on and its amount CSS selector
@@ -40,12 +72,65 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   shopper switches with one click
 - Hosted Fields card form: each field shows a green border when valid, and a red border with a message
   under it when invalid
+- **Headless**: the Sylius Shop API endpoint
+  `GET /api/v2/shop/orders/{tokenValue}/payments/{paymentId}/configuration` returns the configuration
+  a headless front needs for PayPlug, Oney, Bancontact, Apple Pay, American Express and Wero payment
+  methods: `gatewayType`, `testMode`, `hostedFieldsMode` (`redirected`, `hosted_fields` or
+  `integrated_payment`), `companyId`, `sdkUrl`, `securedDomain` and the Oney `oneyLimits` (in cents,
+  for the payment currency); no credential is ever returned, and the endpoint answers 503 when the
+  PayPlug account cannot be read. The endpoint and its provider tag exist since Sylius 2.0, so the
+  `sylius/sylius ^2.1` requirement is unchanged
+- The Integrated Payment library URL is configurable through `PAYPLUG_INTEGRATED_PAYMENT_SDK_URL`
+  (defaults to the production library), and its secured frames domain through
+  `PAYPLUG_INTEGRATED_PAYMENT_DOMAIN` (unset by default: the library uses production)
+- **Headless**: the Oney installment plan (`oney_payment_choice`) and the saved card
+  (`payplug_card_choice`, the id of a card of the customer) are read from the `payload` of the Shop
+  API payment request, checked against a strict contract per payment method; the checkout session
+  is only read when the request has one (Twig checkout). The front return URLs below are part of
+  that contract for every PayPlug payment method
+- **Front return URLs**: a payment request created through the Shop API may carry `return_url` and
+  `cancel_url` in its payload, accepted only if they match the URLs allowed for the order's channel
+  (`pay_plug_sylius_pay_plug.headless.allowed_return_urls`); after paying or cancelling, the shopper
+  comes back through the plugin, which updates the payment status, then lands on the front URL with
+  a `payplug_status` hint. A URL that is not allowed fails the payment request before PayPlug is
+  called, a `null` URL is handled as not sent, and an allowed URL that cannot match any front URL
+  fails the container compilation. The Apple Pay routes accept the same URLs for their `returnUrl`:
+  `return_url` on success or failure, `cancel_url` on cancel (see [UPGRADE.md](UPGRADE.md))
+- Payment request response for a Hosted Fields or saved card payment without 3-D Secure redirect:
+  next to the unchanged `status`, `responseData` carries the payment `outcome` (`paid`, `authorized`,
+  `three_ds_pending` or `failed`) and the PayPlug `exec_code`, so a headless front knows whether the
+  payment was accepted without reading the order again. `failed` means the payment was not accepted
+  (any `exec_code` other than `0000` or `0001`) and also carries `decline` (`reason`,
+  `retry_advice`, each `null` when PayPlug does not send it). `reason` is only filled for a `4xxx`
+  `exec_code`, a refusal by the card issuer: it is diagnostic text from PayPlug, not a message to
+  show the shopper as is, so the front picks its own wording from `exec_code` and `retry_advice`.
+  The payment request itself stays `completed`; a `completed` payment request whose `responseData`
+  carries only `status` (no readable `exec_code`) has an unknown result: read the order again. When
+  the payment cannot be created, the payment request is `failed` and `responseData` carries `error`
+  instead. A 3-D Secure response carries `redirect_html` or `redirect_url`, not `outcome`;
+  `three_ds_pending` (`exec_code` `0001` without a redirect) is a defensive case only, as PayPlug
+  sends `0001` with a redirect and it has not been seen end to end. After a refusal or an abandon
+  the order gets a new payment: use the order's last payment for the next payment request
+- **Hosted Fields on the Shop API**: the payload of a `capture` payment request accepts the card token
+  (`hostedfields_token`) and the other `hostedfields_*` card fields, checked with the same rules as the
+  Twig checkout. Invalid card fields, or a payment method that does not use Hosted Fields, answer a 422
+  without changing the order; the card fields are removed from the payload before the payment request is
+  stored, and a request carrying them without `action` is a capture; they cannot be sent with
+  `payplug_card_choice` or `integrated_payment` (see [UPGRADE.md](UPGRADE.md))
+- **Integrated Payment on the Shop API**: a `capture` payment request with `integrated_payment: true` in
+  its payload creates the PayPlug payment and returns its id, to pay with the Integrated Payment library
+  (the marker is refused with a 422 on a payment method that does not use Integrated Payment); the
+  `status` payment request then confirms it. Repeating the request returns the same PayPlug payment while
+  it can be paid for the amount and currency of the order, and otherwise aborts it before creating another
+  one; a stored PayPlug payment that no longer exists at PayPlug gets a new one (see
+  [UPGRADE.md](UPGRADE.md))
 
 > [!IMPORTANT]
 > Merchants will need to contact support to switch to the new authentication method.
 
 ### Changed
 - Requires `payplug/unified-plugin-core` 1.2.2 or later
+- Dropped support for Sylius 2.0: requires Sylius 2.1 or later
 - Plugin structure has been changed to follow the new Symfony bundle structure
 - Front assets have been migrated to use Stimulus
 - Gateway uniqueness is now enforced **per channel** instead of per installation: two gateways of
@@ -81,11 +166,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Hosted Fields card form: the "select your network" label of co-branded cards sits under the card
   field, with its space reserved, instead of overlapping the next fields; an invalid card number
   message is shown on its own line under that label
+- PayPlug payments can be created without the Sylius ShopBundle, when the payment request carries a
+  `return_url`
+- The cancel URL sent to PayPlug for Bancontact, Wero, Scalapay, American Express, Apple Pay, Oney and
+  the redirected card payment ends with `?status=canceled` instead of `?&status=canceled`, read the
+  same way; the inert Payum actions keep their own URLs
 - The Hosted Fields card network and cardholder name are checked on the server: only CB, VISA and
   MASTERCARD are accepted, the name is composed (NFC) and trimmed like in the browser (Unicode spaces
   included) and must not contain control characters, and a submission that fails these checks sends
   the shopper back to the payment step with an error message (a 400 for a non-HTML request) before the
   Hosted Fields details are stored or the checkout is completed
+- An invalid payment request payload is refused instead of being ignored, and nothing is sent to
+  PayPlug: an unknown key, a value of the wrong type or too long, an Oney installment plan not offered
+  by the Oney fees of the payment method (`fees_for`), an Oney payment without installment plan and
+  without checkout session, or a saved card that is unknown, belongs to another customer or payment
+  method, or is chosen without a logged-in customer. The Shop API answers 422 with `violations`
+  carrying stable `payload.*` codes; a payment request handled later (messenger worker) fails with
+  `error` and `violations` in its response data, and on the Twig checkout the shopper gets the
+  generic payment error message
+- A saved card is only charged for its own customer, with the payment method it was saved under and
+  while one-click is enabled on it, on the Twig checkout too. There, a card of another customer or
+  payment method fails the payment request, and the Integrated Payment initialisation answers 422
+  with its `payload.*` code in `error`, after which the Integrated Payment form stops its loader
+  instead of waiting forever
+- The Hosted Fields card token is removed from the payment details when the capture ends, accepted or
+  refused, and neither the card token nor the access token appears in the logs of the Unified API calls
+- Hosted Fields captures of the same payment are handled one after the other, under a lock on the order and
+  the payment, so that two simultaneous requests cannot charge it twice
+- The notification of a PayPlug payment replaced by another one on the same order no longer changes the
+  order, except when the replaced payment took money (paid or authorized) while the order payment is not
+  paid yet (new or processing): it is then applied again instead of ignored, and the order refers to it. A
+  replaced payment that took money logs an error with the order number and both PayPlug ids
+- The Apple Pay routes called with a front `return_url` no longer write to the session: they add no
+  "payment cancelled" flash and store no order id for the Sylius thank-you page; without `return_url`
+  the Twig checkout is unchanged
 - The Apple Pay routes (`payplug_shop_checkout_apple_prepare`, `payplug_shop_checkout_apple_confirm`,
   `payplug_shop_checkout_apple_cancel`) accept POST only: a request with another method, GET
   included, is answered 405 and no longer changes the order or its payment (see
@@ -98,6 +212,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The fixed 48h waiting time on Oney refunds, counted from the last payment or refund
 - Scalapay-only minimum/maximum amount fields and their save-time constraint, replaced by the PPRO
   settings shared by Bancontact, Wero and Scalapay
+- The unused `PaymentTokenProvider` class
 
 ### Fixed
 - Integrated Payment no longer accepts a payment method id that does not belong to the order's
@@ -125,6 +240,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   on an overseas address (GP, MQ, RE, GF, YT, PM, BL, MF, NC, PF, WF), is no longer dropped from the
   billing and shipping details sent to PayPlug (Hosted Fields), and the overseas case is also fixed
   for the other payment methods; a local overseas number keeps its own territory
+- A Hosted Fields payment whose card brand is unknown is no longer refused by PayPlug: the brand is left
+  out of the payment
+- On return from PayPlug to the Sylius after-pay page, only a cancellation is taken from the return
+  URL, and only when PayPlug does not report the payment paid or authorized: every other payment
+  outcome (Bancontact, Wero, Scalapay, American Express, Oney, Apple Pay and the redirected card
+  payment) is read from PayPlug
+- Payment and refund notifications find their payment on PostgreSQL again: the payment is resolved
+  through an indexed table of the PayPlug ids recorded in its details (payment, operation, refund,
+  capture and cancellation ids), filled for existing payments by a migration, instead of a `LIKE` on
+  the JSON `details` column, which also removes a full scan of the payment table on MySQL and MariaDB
+- On PostgreSQL, a payment notification whose order reference matches no order now fails with the
+  intended "Order with reference ... not found" error instead of a database error; the order is
+  only looked up by id when the reference is a positive integer written without leading zeros, so
+  on every database, MySQL and MariaDB included, a reference such as `007` or ` 12` no longer
+  matches an order by id
+- The PayPlug migrations run on PostgreSQL: they stopped at the first one, so no PayPlug table was
+  created. On MySQL and MariaDB they create the same tables as before, and an already migrated
+  database has no new migration to run
+- Headless (Shop API): an Oney payment is created with the installment plan the shopper chose
+  instead of `oney_x3_with_fees`, and a saved card chosen in the payload is charged
+  (`payment_method` set to the card, `initiator` `PAYER`) instead of sending the shopper to the
+  PayPlug page to enter a card again; a payment request handled without a session no longer reads
+  the checkout session
 - A PayPlug payment method created in the admin, or re-connected while it holds no credentials for
   its current mode (LIVE or TEST), is now saved disabled until the PayPlug authentication
   succeeds, then enabled if it was ticked and the account allows it, instead of an unusable method
@@ -146,6 +284,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The Apple Pay routes identify the order by its token instead of its id, like the Sylius order
   page, and refuse an order that is already paid with their usual JSON failure; a failed Apple Pay
   payment no longer sends the error message to the browser (see [UPGRADE.md](UPGRADE.md))
+- Saving a card that a concurrent payment has just saved no longer fails the payment notification
+  or the Hosted Fields capture: the card is inserted only if absent, so the payment status update
+  in the same transaction is committed, on PostgreSQL (error 25P02 before) as on MySQL and MariaDB
+  (failed commit before). The insert relies on the unique index of the card alias created by the
+  2.3.0 migrations, which must exist on PostgreSQL (see [UPGRADE.md](UPGRADE.md))
 - The Integrated Payment initialisation refuses an order that is already paid, or whose last payment
   is no longer in the `cart` or `new` state, with a 409 JSON response (`order_already_paid` or
   `payment_not_payable`), without creating a payment at PayPlug or changing the stored payment
@@ -200,8 +343,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 | `HostedFieldsCaptureData::__construct()` — now `($hfToken, $selectedBrand, $saveCard, HostedFieldsCardDetails $card, $cardHolderName)`; the brand and the name are validated and throw `InvalidHostedFieldsSubmissionException` | pass the card metadata as a `HostedFieldsCardDetails` and the cardholder name |
 | `HostedFieldsCaptureData::$last4`, `$expirationMonth`, `$expirationYear`, `$countryCode` | `$card->last4`, `$card->expirationMonth`, `$card->expirationYear`, `$card->countryCode` |
 | `PostPaymentSelectEventSubscriber::__construct()` | now also takes a `LoggerInterface` (container-built) |
+| `PayplugCardPersister::__construct()` — the `ManagerRegistry` argument is replaced | `CardInserterInterface` (container-built) |
 | `CompleteInfoController::__construct()` — `$customerRepository` dropped, now also takes `OneyCompleteInfoOwnershipChecker`, `OneyCompleteInfoEmailHandler` and `TranslatorInterface` | container-built, no replacement needed |
 | Translation keys `ui.hosted_fields.network_selection.label` / `ui.hosted_fields.network_selection.tooltip` | none, the label is the SDK's own, localised through the `locale` option |
+| `PayPlugPaymentDataCreator::__construct()` — `$payplugCardRepository` and `$requestStack` replaced | `SavedCardAccessChecker`, `CheckoutSessionReader` (container-built) |
+| `PayPlugPaymentDataCreator::create()` | new optional `?PaymentRequestPayload $payload` argument; throws `InvalidPaymentRequestPayloadException` for a choice that is missing or cannot be used |
+| `SelectedCardResolver::__construct()`, `resolve()` | now takes `CheckoutSessionReader`, `PaymentRequestPayloadReader`, `SavedCardAccessChecker`; `resolve(?PaymentRequestInterface $paymentRequest = null)` |
+| `CapturePaymentRequestHandler`, `CaptureAliasPaymentRequestHandler` constructors | now also take `PaymentRequestPayloadReader` / `SavedCardAccessChecker`, and `CapturePaymentRequestHandler` also `CheckoutSessionReader` (container-built) |
+| `PaymentCaptureOutcomeApplier::__construct()` — `$requestStack` replaced | `CheckoutSessionReader` (container-built) |
+| `CapturePaymentRequestHandler::__construct()` and `PaymentCaptureContextBuilder::__construct()` — the Shop after-pay and final URL providers dropped | `Url\ReturnUrlProviderInterface` and `Url\FrontUrlResolver`, see [UPGRADE.md](UPGRADE.md) |
+| `Provider\PaymentTokenProvider` | none, it was not used |
 
 > [!WARNING]
 > Themes overriding `@PayPlugSyliusPayPlugPlugin/shop/hosted_fields/index.html.twig` must add the

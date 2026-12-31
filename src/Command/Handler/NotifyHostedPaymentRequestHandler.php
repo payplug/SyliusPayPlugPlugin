@@ -5,41 +5,32 @@ declare(strict_types=1);
 namespace PayPlug\SyliusPayPlugPlugin\Command\Handler;
 
 use PayPlug\SyliusPayPlugPlugin\Command\NotifyHostedPaymentRequest;
-use PayPlug\SyliusPayPlugPlugin\Upc\AuthorizationDetails;
-use PayPlug\SyliusPayPlugPlugin\Upc\ScopedConfigurationRepositoryInterface;
-use PayplugUnifiedCore\Contracts\ILock;
-use PayplugUnifiedCore\Contracts\IOrderStateMutator;
-use PayplugUnifiedCore\Contracts\IPaymentRepository;
-use PayplugUnifiedCore\DataValues\OperationData;
-use PayplugUnifiedCore\DataValues\PaymentOutcome;
+use PayPlug\SyliusPayPlugPlugin\Handler\HostedFieldsWebhookNotificationHandler;
+use PayPlug\SyliusPayPlugPlugin\Upc\OperationStatusFetcherInterface;
+use PayplugUnifiedCore\Exceptions\ApiException;
 use PayplugUnifiedCore\Exceptions\InvalidNotificationException;
-use PayplugUnifiedCore\Utilities\Helpers\WebhookNotificationHelper;
 use Psr\Log\LoggerInterface;
 use Sylius\Abstraction\StateMachine\StateMachineInterface;
 use Sylius\Bundle\PaymentBundle\Provider\PaymentRequestProviderInterface;
+use Sylius\Component\Core\Model\PaymentInterface;
 use Sylius\Component\Payment\Model\PaymentMethodInterface;
 use Sylius\Component\Payment\Model\PaymentRequestInterface;
 use Sylius\Component\Payment\PaymentRequestTransitions;
 use Symfony\Component\Messenger\Attribute\AsMessageHandler;
 
+/**
+ * Applies the outcome of the operation recorded on the payment at capture
+ * (details['hosted_fields_operation_id']), as read back from PayPlug with the payment method's own
+ * account. The received notification only triggers that read; its content is not used.
+ */
 #[AsMessageHandler]
 final class NotifyHostedPaymentRequestHandler
 {
-    // No admin field or other mechanism currently writes this key, so $expectedHeader below
-    // always resolves to an empty string and WebhookNotificationHelper::verifySignature() accepts
-    // every notification unverified — see that method's docblock for why that's intentional (no
-    // merchant/account of ours has a way to configure a webhook secret at all). Kept, rather than
-    // removed, so a real secret is still enforced if one ever becomes configurable. The
-    // orderId/amount cross-check below is this handler's actual protection in the meantime.
-    private const CONFIG_KEY_WEBHOOK_AUTHORIZATION_HEADER = 'payplug_webhook_authorization_header';
-
     public function __construct(
         private PaymentRequestProviderInterface $paymentRequestProvider,
         private StateMachineInterface $stateMachine,
-        private ILock $lock,
-        private IPaymentRepository $paymentRepository,
-        private IOrderStateMutator $orderStateMutator,
-        private ScopedConfigurationRepositoryInterface $configurationRepository,
+        private OperationStatusFetcherInterface $operationStatusFetcher,
+        private HostedFieldsWebhookNotificationHandler $webhookNotificationHandler,
         private LoggerInterface $logger,
     ) {
     }
@@ -47,101 +38,52 @@ final class NotifyHostedPaymentRequestHandler
     public function __invoke(NotifyHostedPaymentRequest $notifyHostedPaymentRequest): void
     {
         $paymentRequest = $this->paymentRequestProvider->provide($notifyHostedPaymentRequest);
-        $payload = $paymentRequest->getPayload();
-        $rawBody = $payload['http_request']['content'] ?? null; // @phpstan-ignore-line
-        $rawHeaders = $payload['http_request']['headers'] ?? null; // @phpstan-ignore-line
-        if (!\is_string($rawBody) || !\is_array($rawHeaders)) {
-            throw new \LogicException('Invalid UPC notification payload.');
+        /** @var PaymentInterface $payment */
+        $payment = $paymentRequest->getPayment();
+        $method = $payment->getMethod();
+        if (!$method instanceof PaymentMethodInterface) {
+            throw new \LogicException('The payment has no payment method, so its PayPlug account cannot be resolved.');
         }
-        $headers = $this->flattenHeaders($rawHeaders); // @phpstan-ignore-line
 
-        $lockKey = 'payplug_upc_notify_' . \hash('sha256', $rawBody);
-        if (!$this->lock->acquire($lockKey, 30)) {
-            // Another delivery of the same webhook is already being processed; tell PayPlug it
-            // succeeded so it does not keep retrying.
-            $this->stateMachine->apply($paymentRequest, PaymentRequestTransitions::GRAPH, PaymentRequestTransitions::TRANSITION_COMPLETE);
+        $operationId = self::resolveOperationId($payment->getDetails());
+        if (null === $operationId) {
+            $this->fail($paymentRequest, $payment, null, 'No PayPlug operation id is stored on the payment.');
 
             return;
         }
 
         try {
-            // Per-gateway-config shared secret: verify against the account this payment belongs to.
-            $method = $paymentRequest->getPayment()->getMethod();
-            if (!$method instanceof PaymentMethodInterface) {
-                throw new \LogicException('The payment has no payment method, so no webhook secret can be resolved for it.');
-            }
+            $body = $this->operationStatusFetcher->getOperation($operationId, $method)['body'];
+            $this->webhookNotificationHandler->treat($payment, $body, []);
+        } catch (ApiException | InvalidNotificationException $e) {
+            $this->fail($paymentRequest, $payment, $operationId, $e->getMessage());
 
-            $expectedHeader = $this->configurationRepository->forPaymentMethod($method)->get(self::CONFIG_KEY_WEBHOOK_AUTHORIZATION_HEADER) ?? '';
-            $operationData = WebhookNotificationHelper::parse($headers, $rawBody, $expectedHeader);
-
-            if (!$this->matchesPaymentRequest($paymentRequest, $operationData)) {
-                return;
-            }
-
-            if ($this->paymentRepository->isTreated($operationData->operationId)) {
-                return;
-            }
-
-            $this->paymentRepository->save($operationData);
-            // This per-request notification only ever confirms the payment's own creation, so an
-            // authorization-only payment's success is "authorized", never "paid".
-            $outcome = AuthorizationDetails::fromDetails($paymentRequest->getPayment()->getDetails())->resolveCreationOutcome($operationData->outcome);
-            $this->orderStateMutator->apply($operationData->orderId, $outcome);
-            $this->paymentRepository->markTreated($operationData->operationId);
-
-            $this->stateMachine->apply($paymentRequest, PaymentRequestTransitions::GRAPH, PaymentRequestTransitions::TRANSITION_COMPLETE);
-        } catch (InvalidNotificationException $e) {
-            $this->logger->error('[PayPlug][UPC] Rejected webhook notification.', ['error' => $e->getMessage()]);
-            $paymentRequest->setResponseData(['error' => $e->getMessage()]);
-            $this->stateMachine->apply($paymentRequest, PaymentRequestTransitions::GRAPH, PaymentRequestTransitions::TRANSITION_FAIL);
-        } finally {
-            $this->lock->release($lockKey);
+            return;
         }
+
+        $this->stateMachine->apply($paymentRequest, PaymentRequestTransitions::GRAPH, PaymentRequestTransitions::TRANSITION_COMPLETE);
     }
 
-    // Split out of __invoke() to keep its own return count within SonarCloud's limit (php:S1142)
-    // — both branches here mean "nothing to apply," they just differ in whether that's expected
-    // (still-pending) or a problem worth logging and failing the request over (mismatch).
-    private function matchesPaymentRequest(PaymentRequestInterface $paymentRequest, OperationData $operationData): bool
-    {
-        if (PaymentOutcome::THREE_DS_PENDING === $operationData->outcome) {
-            // Not a final outcome — leave the payment request as-is and, crucially, do not
-            // touch isTreated()/markTreated(): a later, final notification for this same
-            // operation must still be free to apply once it arrives. Mirrors the same guard
-            // in HostedFieldsWebhookNotificationHandler::treat().
-            return false;
-        }
-
-        $expectedOrderId = (string) $paymentRequest->getPayment()->getId(); // @phpstan-ignore-line
-        $expectedAmount = $paymentRequest->getPayment()->getAmount();
-        if ($operationData->orderId !== $expectedOrderId || $operationData->amount !== $expectedAmount) {
-            $this->logger->error('[PayPlug][UPC] Webhook notification does not match the payment request it was received for.', [
-                'expected_order_id' => $expectedOrderId,
-                'received_order_id' => $operationData->orderId,
-                'expected_amount' => $expectedAmount,
-                'received_amount' => $operationData->amount,
-            ]);
-            $paymentRequest->setResponseData(['error' => 'Webhook notification does not match the expected payment.']);
-            $this->stateMachine->apply($paymentRequest, PaymentRequestTransitions::GRAPH, PaymentRequestTransitions::TRANSITION_FAIL);
-
-            return false;
-        }
-
-        return true;
+    private function fail(
+        PaymentRequestInterface $paymentRequest,
+        PaymentInterface $payment,
+        ?string $operationId,
+        string $error,
+    ): void {
+        $this->logger->error('[PayPlug][UPC] Hosted payment notification could not be applied.', [
+            'sylius_payment_id' => $payment->getId(),
+            'hosted_fields_operation_id' => $operationId,
+            'error' => $error,
+        ]);
+        $paymentRequest->setResponseData(['error' => $error]);
+        $this->stateMachine->apply($paymentRequest, PaymentRequestTransitions::GRAPH, PaymentRequestTransitions::TRANSITION_FAIL);
     }
 
-    /**
-     * @param array<string, array<int, string>> $rawHeaders
-     *
-     * @return array<string, string>
-     */
-    private function flattenHeaders(array $rawHeaders): array
+    /** @param mixed[] $details */
+    private static function resolveOperationId(array $details): ?string
     {
-        $headers = [];
-        foreach ($rawHeaders as $name => $values) {
-            $headers[$name] = $values[0] ?? '';
-        }
+        $operationId = $details['hosted_fields_operation_id'] ?? null;
 
-        return $headers;
+        return \is_string($operationId) && '' !== $operationId ? $operationId : null;
     }
 }
